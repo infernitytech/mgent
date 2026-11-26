@@ -207,6 +207,17 @@ func (r *Runner) register() error {
 	var resp proto.RegisterResponse
 	err := r.post("/api/runner/register", req, &resp)
 	var he *httpError
+	if errors.As(err, &he) && he.code == 401 && r.token != "" {
+		// The machine was enrolled again (install script / `enroll`) while this
+		// process kept running: the new identity is on disk, the old token is
+		// revoked. Adopt it instead of failing until someone restarts us.
+		if c := loadCredentials(r.cfg.WorkDir); c.Token != "" && c.Token != r.token {
+			log.Printf("machine token rejected; using the newer enrollment in credentials.json (machine %s)", c.NodeID)
+			r.token, r.nodeID = c.Token, c.NodeID
+			req.NodeID = c.NodeID
+			err = r.post("/api/runner/register", req, &resp)
+		}
+	}
 	if errors.As(err, &he) && he.code == 401 && r.token != "" && r.cfg.JoinToken != "" {
 		log.Printf("machine token rejected; enrolling again with the join token")
 		r.token, req.JoinToken = "", r.cfg.JoinToken
