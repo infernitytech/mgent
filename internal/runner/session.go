@@ -334,7 +334,11 @@ func (s *session) run() proto.RunFinish {
 	if problem != "" {
 		s.info("%s", problem)
 	}
-	s.dir = s.r.acquireWorkspace(root, wsKey)
+	if s.a.Workspace != "" {
+		s.dir = s.r.acquireNamedWorkspace(root, wsKey, s.a.Workspace)
+	} else {
+		s.dir = s.r.acquireWorkspace(root, wsKey)
+	}
 	defer s.r.releaseWorkspace(s.dir)
 	s.info("starting %s run in project %s", s.a.Kind, s.a.ProjectSlug)
 

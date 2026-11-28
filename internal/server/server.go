@@ -230,6 +230,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/projects/{slug}/issues/{n}/request-changes", s.apiRequestChanges)
 	m.HandleFunc("GET /api/projects/{slug}/messages", s.apiMessages)
 	m.HandleFunc("POST /api/projects/{slug}/messages", s.apiPostMessage)
+	m.HandleFunc("GET /api/projects/{slug}/assistant", s.apiAssistant)
+	m.HandleFunc("DELETE /api/projects/{slug}/assistant", s.apiResetAssistant)
 	m.HandleFunc("GET /api/projects/{slug}/runs", s.apiProjectRuns)
 	m.HandleFunc("GET /api/projects/{slug}/repos", s.apiRepos)
 	m.HandleFunc("POST /api/projects/{slug}/repos", s.apiCreateRepo)

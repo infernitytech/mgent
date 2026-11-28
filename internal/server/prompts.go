@@ -305,6 +305,10 @@ Steps:
 		}
 	case "chat":
 		a.Prompt = prompt
+	case assistantKind:
+		a.Kind = "chat" // runners treat it as a chat session
+		a.Workspace = "assistant"
+		a.Prompt = prompt
 	}
 	return a
 }

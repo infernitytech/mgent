@@ -138,6 +138,10 @@ type Assignment struct {
 	// WorkspaceRoot is where the runner keeps project checkouts on this machine
 	// ("~" and $VARS are expanded there). Empty = the runner's own default.
 	WorkspaceRoot string `json:"workspace_root,omitempty"`
+	// Workspace names a dedicated checkout (e.g. "assistant") instead of one
+	// of the shared slots, so a long-lived conversation always finds its
+	// session in the same directory. Older runners ignore it.
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // RepoSpec is one repository in the agent's workspace.

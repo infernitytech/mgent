@@ -419,6 +419,25 @@ func (r *Runner) acquireWorkspace(root, slug string) string {
 	}
 }
 
+// acquireNamedWorkspace returns the dedicated checkout <slug>/<name>. Should it
+// be in use (two sessions of that kind at once), it falls back to "<name>-2", …
+func (r *Runner) acquireNamedWorkspace(root, slug, name string) string {
+	name = filepath.Base(filepath.Clean("/" + name)) // a plain directory name, nothing else
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := 1; ; i++ {
+		d := name
+		if i > 1 {
+			d = fmt.Sprintf("%s-%d", name, i)
+		}
+		dir := filepath.Join(root, slug, d)
+		if !r.wsInUse[dir] {
+			r.wsInUse[dir] = true
+			return dir
+		}
+	}
+}
+
 func (r *Runner) releaseWorkspace(dir string) {
 	r.mu.Lock()
 	delete(r.wsInUse, dir)

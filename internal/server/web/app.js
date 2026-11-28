@@ -28,29 +28,92 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 function link(href, ...kids) { return h("a", { href, onclick: e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(href); } }, ...kids); }
 
+// Markdown subset for agent text (questions, chat, comments, results):
+// fenced code, headings, paragraphs with line breaks, nested bullet and
+// numbered lists, quotes, tables, rules, inline code, bold/italic, links.
+function mdInline(s) {
+  const codes = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0001${codes.length - 1}\u0001`; });
+  s = esc(s)
+    .replace(/\*\*([^*\n]+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^\w])__([^_\n]+?)__(?!\w)/g, "$1<b>$2</b>")
+    .replace(/(^|[^\w*])\*([^*\s][^*\n]*?)\*(?!\*)/g, "$1<i>$2</i>")
+    .replace(/(^|[^\w])_([^_\s][^_\n]*?)_(?!\w)/g, "$1<i>$2</i>")
+    .replace(/~~([^~\n]+)~~/g, "<s>$1</s>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  return s.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+}
 function md(src) {
   if (!src) return "";
-  const blocks = [];
-  let s = String(src).replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => { blocks.push(code); return `\u0000${blocks.length - 1}\u0000`; });
-  s = esc(s);
-  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-    .replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<i>$2</i>")
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  src = String(src).replace(/\r\n?/g, "\n");
+  // Agents sometimes send "\n" escaped inside a one-line string.
+  if (!src.includes("\n") && (src.match(/\\n/g) || []).length >= 2) src = src.replace(/\\n/g, "\n");
+  const lines = src.split("\n");
   const out = [];
-  let list = null;
-  for (const line of s.split("\n")) {
-    const m = line.match(/^\s*[-*] (.*)/) || line.match(/^\s*\d+\. (.*)/);
-    if (m) { if (!list) { list = []; } list.push(`<li>${m[1]}</li>`); continue; }
-    if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; }
-    const hd = line.match(/^(#{1,3}) (.*)/);
-    if (hd) out.push(`<h${hd[1].length}>${hd[2]}</h${hd[1].length}>`);
-    else if (line.trim() === "") out.push("\n");
-    else out.push(`<p>${line}</p>`);
+  const listRe = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const isTableSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l) && l.includes("-");
+  const cells = l => l.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+  const startsBlock = l => /^\s*(```|#{1,6}\s|>|([-*_])\s*\2\s*\2)/.test(l) || listRe.test(l);
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { // fenced code
+      const body = [];
+      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) body.push(lines[i]);
+      i++;
+      out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const hd = line.match(/^\s*(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (hd) { const n = Math.min(hd[1].length, 4); out.push(`<h${n}>${mdInline(hd[2])}</h${n}>`); i++; continue; }
+    if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(line)) { out.push("<hr>"); i++; continue; }
+    if (/^\s*>/.test(line)) {
+      const q = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ""));
+      out.push(`<blockquote>${md(q.join("\n"))}</blockquote>`);
+      continue;
+    }
+    if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const head = cells(line);
+      const align = cells(lines[i + 1]).map(c => c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : "");
+      const td = (tag, c, k) => `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ""}>${mdInline(c)}</${tag}>`;
+      const rows = [];
+      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) rows.push(cells(lines[i]));
+      out.push(`<div class="md-table"><table><thead><tr>${head.map((c, k) => td("th", c, k)).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${head.map((_, k) => td("td", r[k] || "", k)).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (listRe.test(line)) { // nested lists by indentation; continuation lines join their item
+      const stack = []; // {indent, tag}
+      let html = "";
+      const open = (indent, tag, startNum) => { stack.push({ indent, tag }); html += tag === "ol" && startNum !== 1 ? `<ol start="${startNum}">` : `<${tag}>`; };
+      const close = () => { const t = stack.pop(); html += `</li></${t.tag}>`; };
+      while (i < lines.length) {
+        const m = lines[i].match(listRe);
+        if (!m) {
+          if (lines[i].trim() && stack.length && /^\s+/.test(lines[i]) && !startsBlock(lines[i])) { html += "<br>" + mdInline(lines[i].trim()); i++; continue; }
+          if (!lines[i].trim() && i + 1 < lines.length && listRe.test(lines[i + 1])) { i++; continue; } // loose list
+          break;
+        }
+        const indent = m[1].replace(/\t/g, "    ").length, tag = /\d/.test(m[2]) ? "ol" : "ul";
+        while (stack.length && indent < stack[stack.length - 1].indent) close();
+        const top = stack[stack.length - 1];
+        if (!top || indent > top.indent) open(indent, tag, parseInt(m[2]) || 1);
+        else if (top.tag !== tag) { close(); open(indent, tag, parseInt(m[2]) || 1); }
+        else html += "</li>";
+        html += "<li>" + mdInline(m[3]);
+        i++;
+      }
+      while (stack.length) close();
+      out.push(html.replace(/^<\/li>/, ""));
+      continue;
+    }
+    const para = [mdInline(lines[i++].trim())]; // (always consumes the line, even one that only looks like a block start)
+    for (; i < lines.length && lines[i].trim() && !startsBlock(lines[i]) && !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])); i++) para.push(mdInline(lines[i].trim()));
+    out.push(`<p>${para.join("<br>")}</p>`);
   }
-  if (list) out.push(`<ul>${list.join("")}</ul>`);
-  return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${esc(blocks[+i])}</code></pre>`);
+  return out.join("");
 }
 
 function ago(ms) {
@@ -220,7 +283,7 @@ function connectEvents() {
 
 // ---------- talking to one running agent ----------
 function agentMessageBox(runId, onSent) {
-  const ta = h("textarea", { rows: 2, placeholder: "e.g. \"Use the existing auth middleware instead\" — Enter sends, Shift+Enter new line", style: { width: "100%" } });
+  const ta = h("textarea", { "data-f": "agentmsg-" + runId, rows: 2, placeholder: "e.g. \"Use the existing auth middleware instead\" — Enter sends, Shift+Enter new line", style: { width: "100%" } });
   const send = async () => {
     const body = ta.value.trim();
     if (!body) return;
@@ -386,8 +449,8 @@ function runTable(runs, showProject) {
     h("tr", null, h("th", null, ""), h("th", null, "Kind"), h("th", null, "Task"), live && h("th", null, "Now"), showProject && h("th", null, "Project"), h("th", null, "Machine"), h("th", null, "Started"), h("th", null, "Duration"), h("th", null, "Cost")),
     runs.map(r => h("tr", { class: "click", onclick: () => go(`/runs/${r.id}`) },
       h("td", null, runDot(r)),
-      h("td", null, h("span", { class: "chip " + (r.kind === "review" ? "req" : r.kind === "chat" ? "accent" : "") }, r.kind)),
-      h("td", null, r.issue_number ? `#${r.issue_number} ${r.issue_title}` : h("span", { class: "hint" }, "chat session")),
+      h("td", null, kindChip(r)),
+      h("td", null, r.issue_number ? runTask(r) : h("span", { class: "hint" }, runTask(r))),
       live && h("td", { class: "now-cell" }, r.status === "running" ? h("span", { class: "agent-now", "data-act": r.id }, actText(ACT[r.id] || r.activity)) : null),
       showProject && h("td", null, r.project_slug),
       h("td", null, r.node_name),
@@ -451,6 +514,11 @@ function parseQuick(text) {
   return { ...out, title: out.title.join(" ") };
 }
 
+// Run kinds: work, review, chat, and the project assistant (outside the slot limit).
+const kindChip = r => h("span", { class: "chip " + (r.kind === "review" ? "req" : r.kind === "chat" || r.kind === "assistant" ? "accent" : "") }, r.kind);
+const runTask = r => r.issue_number ? `#${r.issue_number} ${r.issue_title}` : r.kind === "assistant" ? "project assistant" : "chat session";
+const slotRuns = n => n.active.filter(r => r.kind !== "assistant"); // what counts toward "Parallel agents"
+
 // Live agent activity, kept fresh by "activity" SSE events.
 const ACT = {};
 function actText(a) { return a ? a.text : "starting…"; }
@@ -459,10 +527,10 @@ function agentTile(r) {
   return h("div", { class: "agent-tile" + (r.stopping ? " stopping" : ""), "data-run": r.id, onclick: () => go(`/runs/${r.id}`), title: "Watch this agent" },
     h("div", { class: "row", style: { gap: "6px" } }, h("span", { class: "dot busy" }), h("b", { style: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } }, r.node_name), h("span", { class: "mono hint" }, "/" + r.id.slice(0, 6)),
       h("span", { class: "spacer" }),
-      h("button", { class: "icon-btn", title: "Message this agent", onclick: e => { e.stopPropagation(); messageAgentModal(r.id, r.issue_number ? `#${r.issue_number} ${r.issue_title}` : "a chat session", `${r.node_name}/${r.id.slice(0, 6)}`); } }, "💬"),
+      h("button", { class: "icon-btn", title: "Message this agent", onclick: e => { e.stopPropagation(); messageAgentModal(r.id, runTask(r), `${r.node_name}/${r.id.slice(0, 6)}`); } }, "💬"),
       r.stopping ? h("span", { class: "chip warn", title: "Its issue was moved — this session is being stopped (work so far is saved on the branch)" }, "stopping…")
-        : h("span", { class: "chip " + (r.kind === "review" ? "req" : r.kind === "chat" ? "accent" : "") }, r.kind)),
-    h("div", { class: "agent-task" }, r.issue_number ? `#${r.issue_number} ${r.issue_title}` : "chat session"),
+        : kindChip(r)),
+    h("div", { class: "agent-task" }, runTask(r)),
     h("div", { class: "agent-now", "data-act": r.id }, actText(a)),
     h("div", { class: "row", style: { gap: "6px" } }, h("div", { class: "hint grow", "data-actmeta": r.id }, actMeta(r, a)), modelChip(r.model)));
 }
@@ -571,7 +639,12 @@ function boardView(info) {
     return col;
   }
 
+  // The quick-add fields are created once and moved into each re-render of the
+  // board, so live updates (agent activity, other issues changing) never take
+  // away focus, the cursor position or a half-typed title.
+  const quick = {};
   function quickAdd(status) {
+    if (quick[status]) return quick[status];
     const input = h("input", { placeholder: status === "todo" ? "+ Add issue, Enter to save" : "+ Add to backlog", "data-quick": status });
     input.addEventListener("keydown", async e => {
       if (e.key === "Escape") input.blur();
@@ -583,9 +656,9 @@ function boardView(info) {
         await api("POST", `/api/projects/${slug}/issues`, { title: q.title, status, priority: q.priority, labels: q.labels, requires: q.requires });
         input.value = "";
         await load();
-      } finally { input.disabled = false; $(`input[data-quick=${status}]`)?.focus(); }
+      } finally { input.disabled = false; input.focus(); }
     });
-    return h("div", { class: "quick-add" }, input);
+    return quick[status] = h("div", { class: "quick-add" }, input);
   }
 
   function renderStrip() {
@@ -593,18 +666,24 @@ function boardView(info) {
     const agents = data.agents;
     if (!agents.length) { strip.classList.add("empty-strip"); add(strip, [h("span", { class: "hint" }, "No agents running on this project right now.")]); return; }
     strip.classList.remove("empty-strip");
-    add(strip, [h("div", { class: "strip-label" }, h("span", { class: "dot busy" }), `${agents.filter(a => !a.stopping).length} working`), agents.map(agentTile)]);
+    add(strip, [h("div", { class: "strip-label" }, h("span", { class: "dot busy" }), `${agents.filter(a => !a.stopping && a.kind !== "assistant").length} working`), agents.map(agentTile)]);
     strip.querySelectorAll("[data-actmeta]").forEach(el => el._run = agents.find(r => r.id === el.dataset.actmeta));
   }
 
   function render() {
     renderStrip();
+    const active = document.activeElement;
+    const keepFocus = active && active.matches("input[data-quick]") ? [active, active.selectionStart, active.selectionEnd] : null;
     const scroll = boardEl.scrollLeft;
     const scrolls = [...boardEl.querySelectorAll(".col-body")].map(b => b.scrollTop);
     boardEl.innerHTML = "";
     add(boardEl, STATUSES.map(column));
     boardEl.scrollLeft = scroll;
     boardEl.querySelectorAll(".col-body").forEach((b, k) => b.scrollTop = scrolls[k] || 0);
+    if (keepFocus && document.activeElement !== keepFocus[0]) {
+      keepFocus[0].focus({ preventScroll: true });
+      try { keepFocus[0].setSelectionRange(keepFocus[1], keepFocus[2]); } catch {}
+    }
     noMachines.innerHTML = "";
     if (!info.nodes.length) add(noMachines, [h("span", { class: "chip warn" }, "No machines assigned — "), " ", link(`/p/${slug}/settings`, "assign machines")]);
     if (info.project.dispatch) add(noMachines, [h("button", { class: "btn small", title: "Stop every running agent and move To do / In progress to the backlog", onclick: stopWork }, "⏸ Stop all work")]);
@@ -750,7 +829,10 @@ async function openIssue(slug, number, fromRoute) {
     const i = issue;
     const focused = document.activeElement && drawer.contains(document.activeElement) && document.activeElement.matches("input,textarea") ? document.activeElement.dataset.f : null;
     const keep = {};
-    if (focused) body.querySelectorAll("[data-f]").forEach(x => keep[x.dataset.f] = x.value);
+    // Unsent drafts (comment, message to the agent) survive every re-render; the
+    // saved fields only while they are being edited.
+    const draft = f => f === "comment" || f.startsWith("agentmsg-");
+    body.querySelectorAll("[data-f]").forEach(x => { if (focused || (draft(x.dataset.f) && x.value)) keep[x.dataset.f] = x.value; });
     body.innerHTML = "";
     headActions.innerHTML = "";
     if (i.status === "review") add(headActions, [
@@ -806,10 +888,8 @@ async function openIssue(slug, number, fromRoute) {
         await api("DELETE", base); closeDrawer();
       } }, "Delete issue")),
     ]);
-    if (focused) {
-      body.querySelectorAll("[data-f]").forEach(x => { if (x.dataset.f in keep) x.value = keep[x.dataset.f]; });
-      body.querySelector(`[data-f="${focused}"]`)?.focus();
-    }
+    body.querySelectorAll("[data-f]").forEach(x => { if (x.dataset.f in keep) x.value = keep[x.dataset.f]; });
+    if (focused) body.querySelector(`[data-f="${focused}"]`)?.focus();
   }
   function commentBox() {
     const ta = h("textarea", { "data-f": "comment", rows: 3, placeholder: "Comment… (if an agent is working on this issue, it receives your comment live)" });
@@ -836,16 +916,41 @@ async function openIssue(slug, number, fromRoute) {
 function chatView(info) {
   const slug = info.project.slug;
   const log = h("div", { class: "chat-log" });
-  const ta = h("textarea", { rows: 2, placeholder: "Message the agents…  (Enter to send, Shift+Enter for newline)" });
-  const target = h("select");
+  const ta = h("textarea", { rows: 2 });
+  const target = h("select", { title: "Who receives the message", onchange: () => { placeholder(); try { localStorage.setItem("chat-target:" + slug, target.value); } catch {} } });
+  const placeholder = () => ta.placeholder = target.value === "assistant"
+    ? "Ask the project assistant — questions, instructions, \"create issues for …\"  (Enter to send, Shift+Enter for newline)"
+    : "Message every running agent of this project…  (Enter to send, Shift+Enter for newline)";
   function fillTargets() {
-    const cur = target.value;
+    const cur = target.value || (() => { try { return localStorage.getItem("chat-target:" + slug); } catch { return null; } })() || "assistant";
     target.innerHTML = "";
-    add(target, [h("option", { value: "" }, "→ All machines on this project"),
-      S.overview.nodes.map(n => h("option", { value: n.id }, `→ ${n.name}${n.online ? "" : " (offline)"}`))]);
+    add(target, [h("option", { value: "assistant" }, "→ Project assistant"),
+      h("option", { value: "" }, "→ All agents on this project"),
+      S.overview.nodes.map(n => h("option", { value: n.id }, `→ Agents on ${n.name}${n.online ? "" : " (offline)"}`))]);
     target.value = cur;
+    if (!target.value) target.value = "assistant";
+    placeholder();
   }
   fillTargets();
+  // Where the assistant lives, whether it is thinking, and a way to start over.
+  const asst = h("div", { class: "assistant-bar" });
+  async function loadAssistant() {
+    let a;
+    try { a = await api("GET", `/api/projects/${slug}/assistant`); } catch { return; }
+    asst.innerHTML = "";
+    add(asst, [
+      h("span", { class: "dot " + (a.run_id ? "busy" : "on") }),
+      h("b", null, "Project assistant"),
+      h("span", { class: "hint" }, a.run_id ? ["thinking on ", a.node_name, " · ", link(`/runs/${a.run_id}`, "watch")]
+        : a.has_conversation ? `idle · remembers the conversation · ${a.node_name || ""}` : "idle · starts when you message it"),
+      h("span", { class: "hint grow" }, " — one conversation for questions, instructions and board housekeeping; doesn't take a machine's agent slot."),
+      a.has_conversation && h("button", { class: "btn small ghost", title: "Forget the conversation; the next message starts fresh", onclick: async () => {
+        if (!confirm("Start a fresh conversation with the project assistant? It forgets what was said so far (the chat history stays visible here).")) return;
+        await api("DELETE", `/api/projects/${slug}/assistant`); loadAssistant();
+      } }, "New conversation"),
+    ]);
+  }
+  const reloadAssistant = debounce(loadAssistant, 300);
   const silent = h("input", { type: "checkbox" });
   const send = async () => {
     if (!ta.value.trim()) return;
@@ -853,7 +958,7 @@ function chatView(info) {
     await api("POST", `/api/projects/${slug}/messages`, { body, target: target.value, silent: silent.checked });
   };
   ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
-  const el = h("div", { class: "chat" }, log,
+  const el = h("div", { class: "chat" }, asst, log,
     h("div", { class: "composer" },
       h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } }, target,
         h("label", { class: "toggle hint", title: "Just post, don't wake agents" }, silent, "post only")),
@@ -861,10 +966,13 @@ function chatView(info) {
   function msgEl(m) {
     if (m.author === "system") return h("div", { class: "msg system" }, m.body);
     const human = m.author === "human";
+    const assistant = m.author.startsWith("assistant@");
     let to = "";
-    if (m.target && !m.target.startsWith("reply:")) to = " → " + nodeName(m.target);
-    return h("div", { class: "msg " + (human ? "human" : "agent") },
-      h("div", { class: "who" }, h("b", null, human ? "You" : "🤖 " + m.author), to, h("span", null, ago(m.created_at)),
+    if (m.target === "assistant") to = " → project assistant";
+    else if (m.target && !m.target.startsWith("reply:")) to = " → " + nodeName(m.target);
+    return h("div", { class: "msg " + (human ? "human" : assistant ? "agent assistant" : "agent") },
+      h("div", { class: "who" }, h("b", null, human ? "You" : assistant ? "🧭 Project assistant" : "🤖 " + m.author),
+        assistant ? h("span", null, "on " + m.author.slice(10)) : null, to, h("span", null, ago(m.created_at)),
         m.target.startsWith("reply:") && link(`/runs/${m.target.slice(6)}`, "session")),
       h("div", { class: "bubble md", html: md(m.body) }),
       /^❓ Question Q\d+/.test(m.body) && h("div", { style: { marginTop: "4px" } }, link("/questions", "→ Answer on the Questions page")));
@@ -879,14 +987,16 @@ function chatView(info) {
     async load() {
       const msgs = await api("GET", `/api/projects/${slug}/messages`);
       log.innerHTML = "";
-      if (!msgs.length) log.appendChild(h("div", { class: "empty" }, "Talk to your agents here. Messages go to all machines assigned to this project (or one machine), get injected live into running sessions, or start a chat session on idle machines. Try: “Plan the architecture for X and create issues for it.”"));
+      if (!msgs.length) log.appendChild(h("div", { class: "empty" }, "Talk to the project assistant here: ask project-wide questions, give instructions, or try “Plan the architecture for X and create issues for it.” To reach the agents that are working right now, pick “All agents” (or one machine) as the recipient."));
       msgs.forEach(append);
       log.scrollTop = log.scrollHeight;
       ta.focus();
+      loadAssistant();
     },
     onEvent(ev) {
       if (ev.type === "message") { log.querySelector(".empty")?.remove(); append(ev.data); }
       if (ev.type === "nodes") setTimeout(fillTargets, 500);
+      if (ev.type === "runs" || ev.type === "message") reloadAssistant();
     },
   };
 }
@@ -1041,7 +1151,7 @@ function runView(id) {
   function renderHeader() {
     header.innerHTML = "";
     add(header, [
-      h("h1", null, run.kind === "chat" ? "Chat session" : `${run.kind === "review" ? "Review" : "Work"} · #${run.issue_number} ${run.issue_title}`),
+      h("h1", null, run.kind === "assistant" ? "Project assistant" : run.kind === "chat" ? "Chat session" : `${run.kind === "review" ? "Review" : "Work"} · #${run.issue_number} ${run.issue_title}`),
       runDot(run),
       h("span", { class: "sub" }, `agent ${run.node_name}/${run.id.slice(0, 6)} · ${run.project_slug}`),
       modelChip(run.model),
@@ -1450,7 +1560,7 @@ function machinesView() {
           "). A machine can override it on its card. Takes effect for new sessions; existing checkouts are not moved (the new location is cloned fresh)."),
         h("input", { value: runnerSettings.workspace_dir || "", placeholder: "e.g. /data/multiclaude or ~/work/multiclaude", style: { width: "100%", maxWidth: "520px" },
           onchange: e => api("PUT", "/api/settings/runners", { workspace_dir: e.target.value }).then(x => { runnerSettings = x; toast("Saved — applies to new sessions"); render(true); }) })),
-      S.overview.nodes.length ? h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fill,minmax(400px,1fr))" } }, S.overview.nodes.map(machineCard)) :
+      S.overview.nodes.length ? h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fill,minmax(min(420px,100%),1fr))" } }, S.overview.nodes.map(machineCard)) :
         h("div", { class: "card empty" }, "No machines yet."),
     ]);
   }
@@ -1471,7 +1581,7 @@ function machinesView() {
     const authOk = /subscription|keychain|env/.test(n.claude_auth || "");
     return h("div", { class: "card pad machine" },
       h("div", { class: "hdr" }, h("span", { class: "dot " + (n.online ? (n.active.length ? "busy" : "on") : "") }), h("h3", null, n.name),
-        h("span", { class: "hint" }, n.online ? (n.active.length ? `${n.active.length}/${n.max_conc} busy` : "idle") : `offline · seen ${ago(n.last_seen)}`),
+        h("span", { class: "hint", title: "Sessions using this machine's parallel-agent slots (the project assistant doesn't take one)" }, n.online ? (n.active.length ? `${slotRuns(n).length}/${n.max_conc} busy` : "idle") : `offline · seen ${ago(n.last_seen)}`),
         versionChip(n),
         h("span", { class: "spacer" }),
         n.paused && h("span", { class: "chip warn" }, "paused"),
@@ -1511,7 +1621,7 @@ function machinesView() {
         h("div", { class: "k" }, "Model"), model,
         h("div", { class: "k" }, "Work directory"), wsDir),
       n.active.length ? h("div", { style: { marginTop: "12px" } }, n.active.map(r => h("div", { class: "row", style: { fontSize: "13px", padding: "2px 0" } },
-        h("span", { class: "dot busy" }), link(`/runs/${r.id}`, r.issue_number ? `${r.kind} #${r.issue_number} ${r.issue_title}` : `chat session`), h("span", { class: "hint" }, r.project_slug + " · " + ago(r.started_at))))) : null,
+        h("span", { class: "dot busy" }), link(`/runs/${r.id}`, r.issue_number ? `${r.kind} #${r.issue_number} ${r.issue_title}` : runTask(r)), h("span", { class: "hint" }, r.project_slug + " · " + ago(r.started_at))))) : null,
       h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "10px" } },
         h("button", { class: "btn small danger ghost", onclick: async () => { if (confirm(`Remove ${n.name}? This revokes its token: the runner on that machine stops working until it is enrolled again.`)) { await api("DELETE", `/api/nodes/${n.id}`); loadOverview().then(render); } } }, "Remove")));
   }
@@ -1655,7 +1765,7 @@ function questionsView() {
         q.run_status === "running" && link(`/runs/${q.run_id}`, "watch")),
       h("div", { class: "md q-text", html: md(q.question) }),
       q.context && h("details", null, h("summary", { class: "hint" }, "Context from the agent"), h("div", { class: "md hint", html: md(q.context) })),
-      q.options.length ? h("div", { class: "row wrap", style: { gap: "6px", margin: "8px 0" } }, q.options.map(o => h("button", { class: "btn small", onclick: () => send(o) }, o))) : null,
+      q.options.length ? h("div", { class: "q-options" }, h("span", { class: "hint", style: { alignSelf: "center" } }, "Answer with:"), q.options.map(o => h("button", { class: "btn small", title: "Send this as the answer", onclick: () => send(o) }, o))) : null,
       ta,
       h("div", { class: "row", style: { gap: "8px", marginTop: "6px", justifyContent: "flex-end" } },
         h("button", { class: "btn small ghost", title: "Tell the agent to decide itself", onclick: () => send(ta.value.trim(), true) }, "Dismiss — decide yourself"),

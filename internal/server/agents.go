@@ -39,6 +39,8 @@ func (r *Run) activity() string {
 		return fmt.Sprintf("reviewing #%d %q", r.IssueNumber, r.IssueTitle)
 	case r.Kind == "chat":
 		return "chat session (talking with humans / planning)"
+	case r.Kind == assistantKind:
+		return "project assistant (answers the humans in the project chat)"
 	}
 	return r.Kind
 }
@@ -150,7 +152,7 @@ func (s *Server) postChatFromAgent(p *Project, run *Run, to, msg string) (string
 		s.postMessage(p.ID, me, "", msg)
 		var others []*Run
 		for _, r := range s.projectAgents(p.ID) {
-			if r.ID != run.ID {
+			if r.ID != run.ID && r.Kind != assistantKind { // the assistant is the humans' line, not a broadcast recipient
 				others = append(others, r)
 			}
 		}

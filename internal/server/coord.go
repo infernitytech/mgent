@@ -80,7 +80,8 @@ func (s *Server) runByID(id string) (*Run, error) {
 
 func (s *Server) runningCount(nodeID string) int {
 	var c int
-	s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE node_id=? AND status='running'`, nodeID).Scan(&c)
+	// The project assistant does not take a slot (see assistant.go).
+	s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE node_id=? AND status='running' AND kind<>?`, nodeID, assistantKind).Scan(&c)
 	return c
 }
 
@@ -324,7 +325,11 @@ func (s *Server) runnerEvents(w http.ResponseWriter, r *http.Request) {
 		if m.Type == "result" {
 			s.db.Exec(`UPDATE runs SET cost_usd=cost_usd+? WHERE id=?`, m.Cost, id)
 			if s.takeReply(id) && strings.TrimSpace(m.Result) != "" {
-				s.postMessage(run.ProjectID, run.NodeName, "reply:"+id, m.Result)
+				author := run.NodeName
+				if run.Kind == assistantKind {
+					author = assistantAuthor(run.NodeName)
+				}
+				s.postMessage(run.ProjectID, author, "reply:"+id, m.Result)
 			}
 		}
 	}
@@ -456,7 +461,7 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 	// fewest sessions on this machine right now (reviews still first), so a
 	// machine serving several projects doesn't drain one queue before the next.
 	load := map[int64]int{}
-	if rows, err := s.db.Query(`SELECT project_id, COUNT(*) FROM runs WHERE node_id=? AND status='running' AND kind<>'chat' GROUP BY project_id`, n.ID); err == nil {
+	if rows, err := s.db.Query(`SELECT project_id, COUNT(*) FROM runs WHERE node_id=? AND status='running' AND kind NOT IN ('chat',?) GROUP BY project_id`, n.ID, assistantKind); err == nil {
 		for rows.Next() {
 			var pid int64
 			var k int
@@ -571,7 +576,7 @@ func (s *Server) deliverChat(p *Project, targets []*Node, author, body string) s
 		if !n.Online || n.Paused {
 			continue
 		}
-		rows, err := s.db.Query(`SELECT id FROM runs WHERE node_id=? AND project_id=? AND status='running'`, n.ID, p.ID)
+		rows, err := s.db.Query(`SELECT id FROM runs WHERE node_id=? AND project_id=? AND status='running' AND kind<>?`, n.ID, p.ID, assistantKind)
 		if err != nil {
 			continue
 		}
@@ -629,6 +634,10 @@ func (s *Server) finishRun(id string, fin proto.RunFinish) {
 		return
 	}
 
+	if run.Kind == assistantKind {
+		s.assistantFinished(run, fin)
+		return
+	}
 	if run.Kind == "chat" {
 		if run.SessionID != "" && fin.Status == "succeeded" {
 			s.db.Exec(`INSERT INTO chat_sessions(node_id,project_id,session_id) VALUES(?,?,?)

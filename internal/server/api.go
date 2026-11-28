@@ -329,6 +329,7 @@ func (s *Server) apiDeleteProject(w http.ResponseWriter, r *http.Request) {
 		`DELETE FROM runs WHERE project_id=?`, `DELETE FROM issues WHERE project_id=?`,
 		`DELETE FROM messages WHERE project_id=?`, `DELETE FROM node_projects WHERE project_id=?`,
 		`DELETE FROM chat_sessions WHERE project_id=?`,
+		`DELETE FROM assistants WHERE project_id=?`,
 		`DELETE FROM mirrors WHERE repo_id IN (SELECT id FROM repos WHERE project_id=?)`, `DELETE FROM repos WHERE project_id=?`,
 		`DELETE FROM artifacts WHERE project_id=?`, `DELETE FROM questions WHERE project_id=?`,
 		`DELETE FROM projects WHERE id=?`,
@@ -516,7 +517,7 @@ func (s *Server) apiPostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Body   string `json:"body"`
-		Target string `json:"target"` // "" = all assigned machines, or a node id
+		Target string `json:"target"` // "assistant" = the project assistant, "" = all assigned machines, or a node id
 		Silent bool   `json:"silent"` // only post, don't wake agents
 	}
 	if err := readJSON(r, &in); err != nil || strings.TrimSpace(in.Body) == "" {
@@ -526,6 +527,12 @@ func (s *Server) apiPostMessage(w http.ResponseWriter, r *http.Request) {
 	m := s.postMessage(p.ID, "human", in.Target, in.Body)
 	if in.Silent {
 		writeJSON(w, map[string]any{"message": m, "delivery": "posted only"})
+		return
+	}
+	if in.Target == AssistantTarget {
+		note := s.messageAssistant(p, "human", in.Body)
+		s.postMessage(p.ID, "system", "", "↳ "+note)
+		writeJSON(w, map[string]any{"message": m, "delivery": note})
 		return
 	}
 	var targets []*Node
@@ -638,6 +645,21 @@ func (s *Server) apiRunMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &in); err != nil || strings.TrimSpace(in.Body) == "" {
 		httpErr(w, 400, "body required")
+		return
+	}
+	if run.Status != "running" && run.Kind == assistantKind {
+		p, err := s.projectByID(run.ProjectID)
+		if err != nil {
+			httpErr(w, 404, "project not found")
+			return
+		}
+		s.postMessage(p.ID, "human", AssistantTarget, in.Body)
+		s.messageAssistant(p, "human", in.Body)
+		next := run.ID
+		if r := s.runningAssistant(p.ID); r != nil {
+			next = r.ID
+		}
+		writeJSON(w, map[string]string{"run_id": next})
 		return
 	}
 	if run.Status != "running" {
@@ -804,6 +826,7 @@ func (s *Server) apiDeleteNode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.db.Exec(`DELETE FROM node_projects WHERE node_id=?`, id)
 	s.db.Exec(`DELETE FROM chat_sessions WHERE node_id=?`, id)
+	s.db.Exec(`UPDATE assistants SET node_id='', session_id='' WHERE node_id=?`, id)
 	s.db.Exec(`DELETE FROM nodes WHERE id=?`, id)
 	s.emit(event{Type: "nodes"})
 	w.WriteHeader(204)

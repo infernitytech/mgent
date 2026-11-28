@@ -357,6 +357,10 @@ func (s *Server) deliverAnswer(q *Question) string {
 	}
 	// A chat session that has ended: continue the conversation in the chat.
 	if p, err := s.projectByID(q.ProjectID); err == nil {
+		if run != nil && run.Kind == assistantKind {
+			s.db.Exec(`UPDATE questions SET delivered=1 WHERE id=?`, q.ID)
+			return s.messageAssistant(p, q.AnsweredBy, fmt.Sprintf("Answer to the question Q%d you asked earlier (%q):\n%s", q.ID, q.Question, firstNonEmpty(q.Answer, "(dismissed — decide yourself)")))
+		}
 		if n, err := s.node(q.NodeID); err == nil {
 			s.db.Exec(`UPDATE questions SET delivered=1 WHERE id=?`, q.ID)
 			return s.deliverChat(p, []*Node{n}, q.AnsweredBy, fmt.Sprintf("Answer to the question Q%d you asked earlier (%q):\n%s", q.ID, q.Question, firstNonEmpty(q.Answer, "(dismissed — decide yourself)")))
