@@ -70,7 +70,9 @@ elif [ ! -f "$HOME/.multiclaude/credentials.json" ]; then
 fi
 "$BIN_DIR/multiclaude-runner" doctor --server "$SERVER" $ARGS || true
 
-if [ "$os" = "linux" ] && command -v systemctl >/dev/null; then
+# systemctl being installed is not enough: containers (RunPod, Docker, …) ship
+# it without a running systemd, and every --user call then fails.
+if [ "$os" = "linux" ] && command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
   UNIT_DIR="$HOME/.config/systemd/user"
   mkdir -p "$UNIT_DIR"
   cat > "$UNIT_DIR/multiclaude-runner.service" <<EOF
@@ -116,6 +118,26 @@ EOF
   launchctl unload "$PLIST" 2>/dev/null || true
   launchctl load "$PLIST"
   echo "Runner installed as a LaunchAgent (logs: ~/Library/Logs/multiclaude-runner.log)"
+elif [ "$os" = "linux" ]; then
+  # No service manager (typically a container): run it in the background under
+  # a small restart loop. Self-updates re-exec in place, so they keep working.
+  LOG="$HOME/.multiclaude/runner.log"
+  PIDF="$HOME/.multiclaude/runner.pid"
+  mkdir -p "$HOME/.multiclaude"
+  if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; then
+    kill "$(cat "$PIDF")" 2>/dev/null || true
+    pkill -f "$BIN_DIR/multiclaude-runner run" 2>/dev/null || true
+    sleep 1
+  fi
+  nohup sh -c "while :; do \"$BIN_DIR/multiclaude-runner\" run --server $SERVER $ARGS; sleep 5; done" >>"$LOG" 2>&1 </dev/null &
+  echo $! > "$PIDF"
+  echo
+  echo "No systemd user session here (container?), so the runner was started in the background."
+  echo "  logs:  tail -f $LOG"
+  echo "  stop:  kill \$(cat $PIDF); pkill -f 'multiclaude-runner run'"
+  echo "It does not survive a container restart: re-run this installer (without --token) or"
+  echo "add the line below to the container's start command:"
+  echo "  $BIN_DIR/multiclaude-runner run --server $SERVER $ARGS"
 else
   echo "Start the runner with:  $BIN_DIR/multiclaude-runner run --server $SERVER $ARGS"
 fi
