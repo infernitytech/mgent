@@ -29,6 +29,13 @@ var gitIdentity = []string{
 func (s *Server) git(slug string, stdin []byte, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	return s.gitCtx(ctx, slug, stdin, args...)
+}
+
+func (s *Server) gitCtx(ctx context.Context, slug string, stdin []byte, args ...string) ([]byte, error) {
+	if args[0] == "update-ref" || args[0] == "symbolic-ref" {
+		defer s.gitc.refsChanged(slug)
+	}
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", s.repoPath(slug)}, args...)...)
 	cmd.Env = append(os.Environ(), gitIdentity...)
 	if stdin != nil {
@@ -74,6 +81,7 @@ func (s *Server) createRepo(slug, name, description, branch, importURL string) e
 // createRepoWith takes extra git options for the import (e.g. an auth header).
 func (s *Server) createRepoWith(slug, name, description, branch, importURL string, gitOpts []string) error {
 	path := s.repoPath(slug)
+	defer s.gitc.refsChanged(slug)
 	if _, err := os.Stat(path); err == nil {
 		return configureRepo(path)
 	}
@@ -201,10 +209,15 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		},
 		InheritEnv: []string{"PATH", "HOME"},
 	}
-	h.ServeHTTP(w, r)
 	if strings.HasSuffix(sub, "git-receive-pack") && r.Method == http.MethodPost {
+		func() {
+			defer s.gitc.pushStarted(slug)()
+			h.ServeHTTP(w, r)
+		}()
 		s.onPush(slug)
+		return
 	}
+	h.ServeHTTP(w, r)
 }
 
 func mustLookPath(name string) string {
@@ -305,12 +318,10 @@ type TreeEntry struct {
 	Name string `json:"name"`
 }
 
-func (s *Server) lsTree(slug, ref, path string) ([]TreeEntry, error) {
-	spec := ref
-	if path != "" {
-		spec = ref + ":" + strings.Trim(path, "/")
-	}
-	out, err := s.git(slug, nil, "ls-tree", "-l", "-z", spec)
+// lsTree lists the directory with the given tree id.
+func (s *Server) lsTree(slug, id string) ([]TreeEntry, error) {
+	// -l reads the header of every file, which is slow on a cold disk.
+	out, err := s.gitCached(slug, "ls-tree", "-l", "-z", id)
 	if err != nil {
 		return nil, err
 	}
@@ -342,13 +353,23 @@ type CommitInfo struct {
 }
 
 func (s *Server) gitLog(slug, ref string, n int) ([]CommitInfo, error) {
-	args := []string{"log", "--format=%H%x1f%an%x1f%at%x1f%s%x1f%D%x1e", "-n", strconv.Itoa(n)}
-	if ref == "" {
-		args = append(args, "--all")
-	} else {
-		args = append(args, ref)
+	sn, err := s.refs(slug)
+	if err != nil {
+		return nil, err
 	}
-	out, err := s.git(slug, nil, args...)
+	target := "--all"
+	if ref != "" {
+		if target, err = s.resolve(slug, ref); err != nil {
+			return nil, err
+		}
+	}
+	// The output names the refs pointing at each commit (%D), so it is only
+	// valid for this state of the refs.
+	key := cacheKey(slug, "log", sn.id, target, strconv.Itoa(n))
+	if v, ok := s.gitc.get(key); ok {
+		return v.([]CommitInfo), nil
+	}
+	out, err := s.git(slug, nil, "log", "--format=%H%x1f%an%x1f%at%x1f%s%x1f%D%x1e", "-n", strconv.Itoa(n), target)
 	if err != nil {
 		return nil, err
 	}
@@ -361,6 +382,7 @@ func (s *Server) gitLog(slug, ref string, n int) ([]CommitInfo, error) {
 		t, _ := strconv.ParseInt(f[2], 10, 64)
 		res = append(res, CommitInfo{SHA: f[0], Author: f[1], Date: t * 1000, Subject: f[3], Refs: f[4]})
 	}
+	s.gitc.put(key, res, len(out)+100*len(res))
 	return res, nil
 }
 
@@ -374,25 +396,35 @@ type BranchInfo struct {
 }
 
 func (s *Server) branches(slug, base string) ([]BranchInfo, error) {
-	out, err := s.git(slug, nil, "for-each-ref", "--sort=-committerdate",
-		"--format=%(refname:short)%1f%(objectname)%1f%(committerdate:unix)%1f%(subject)", "refs/heads/")
+	sn, err := s.refs(slug)
 	if err != nil {
 		return nil, err
 	}
-	var res []BranchInfo
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		f := strings.Split(line, "\x1f")
-		if len(f) < 4 {
-			continue
-		}
-		t, _ := strconv.ParseInt(f[2], 10, 64)
-		b := BranchInfo{Name: f[0], SHA: f[1], Date: t * 1000, Subject: f[3]}
-		if b.Name != base {
-			if c, err := s.gitStr(slug, "rev-list", "--left-right", "--count", base+"..."+b.Name); err == nil {
-				fmt.Sscanf(c, "%d %d", &b.Behind, &b.Ahead)
+	res := append([]BranchInfo(nil), sn.heads...)
+	if baseSHA := sn.sha[base]; baseSHA != "" {
+		ab := s.aheadBehind(slug, baseSHA, res)
+		for i := range res {
+			if res[i].Name != base {
+				res[i].Ahead, res[i].Behind = ab[res[i].SHA].ahead, ab[res[i].SHA].behind
 			}
 		}
-		res = append(res, b)
 	}
 	return res, nil
+}
+
+// commitDiff returns a commit's message and patch; sha must be a full id.
+func (s *Server) commitDiff(slug, sha string) ([]byte, error) {
+	key := cacheKey(slug, "diff", sha)
+	if v, ok := s.gitc.get(key); ok {
+		return v.([]byte), nil
+	}
+	out, err := s.git(slug, nil, "show", "--stat", "--patch", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%B", sha)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > 800_000 {
+		out = append(bytes.Clone(out[:800_000]), "\n… (truncated)"...)
+	}
+	s.gitc.put(key, out, cap(out))
+	return out, nil
 }

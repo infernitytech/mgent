@@ -199,6 +199,7 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 		Instructions *string `json:"instructions"`
 		Dispatch     *bool   `json:"dispatch"`
 		Model        *string `json:"model"`
+		MaxRuns      *int    `json:"max_runs"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpErr(w, 400, err.Error())
@@ -222,8 +223,11 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if in.Model != nil {
 		p.Model = strings.TrimSpace(*in.Model)
 	}
-	s.db.Exec(`UPDATE projects SET name=?,description=?,review_mode=?,instructions=?,dispatch=?,model=? WHERE id=?`,
-		p.Name, p.Description, p.ReviewMode, p.Instructions, p.Dispatch, p.Model, p.ID)
+	if in.MaxRuns != nil {
+		p.MaxRuns = max(0, *in.MaxRuns)
+	}
+	s.db.Exec(`UPDATE projects SET name=?,description=?,review_mode=?,instructions=?,dispatch=?,model=?,max_runs=? WHERE id=?`,
+		p.Name, p.Description, p.ReviewMode, p.Instructions, p.Dispatch, p.Model, p.MaxRuns, p.ID)
 	s.emit(event{Type: "projects"})
 	s.workAvailable()
 	writeJSON(w, p)
@@ -342,6 +346,7 @@ func (s *Server) apiDeleteProject(w http.ResponseWriter, r *http.Request) {
 	os.Rename(s.repoPath(p.Slug), filepath.Join(trash, "repo.git"))
 	os.Rename(filepath.Join(s.DataDir, "lfs", p.Slug), filepath.Join(trash, "lfs"))
 	os.Rename(filepath.Join(s.DataDir, "repos", p.Slug), filepath.Join(trash, "repos")) // further repos
+	s.gitc.forget(p.Slug)
 	os.Rename(s.artifactDir(p.ID), filepath.Join(trash, "artifacts"))
 	if more, _ := filepath.Glob(filepath.Join(s.DataDir, "lfs", p.Slug+"~*")); len(more) > 0 {
 		for _, d := range more {
@@ -888,8 +893,17 @@ func (s *Server) apiTree(w http.ResponseWriter, r *http.Request) {
 	if rp == nil {
 		return
 	}
-	entries, err := s.lsTree(rp.Key, refParam(r, rp), r.URL.Query().Get("path"))
+	id, err := s.resolvePath(rp.Key, refParam(r, rp), r.URL.Query().Get("path"))
 	if err != nil {
+		httpErr(w, 404, err.Error())
+		return
+	}
+	if notModified(w, r, id) {
+		return
+	}
+	entries, err := s.lsTree(rp.Key, id)
+	if err != nil {
+		uncacheable(w)
 		httpErr(w, 404, err.Error())
 		return
 	}
@@ -905,9 +919,17 @@ func (s *Server) apiBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.Trim(r.URL.Query().Get("path"), "/")
-	spec := refParam(r, rp) + ":" + path
-	data, err := s.git(rp.Key, nil, "cat-file", "blob", spec)
+	id, err := s.resolvePath(rp.Key, refParam(r, rp), path)
 	if err != nil {
+		httpErr(w, 404, err.Error())
+		return
+	}
+	if notModified(w, r, id) {
+		return
+	}
+	data, err := s.gitCached(rp.Key, "cat-file", "blob", id)
+	if err != nil {
+		uncacheable(w)
 		httpErr(w, 404, err.Error())
 		return
 	}
@@ -973,13 +995,19 @@ func (s *Server) apiCommit(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "bad sha")
 		return
 	}
-	out, err := s.git(rp.Key, nil, "show", "--stat", "--patch", "--format=commit %H%nAuthor: %an <%ae>%nDate:   %ad%n%n%B", sha)
+	sha, err := s.resolve(rp.Key, sha)
 	if err != nil {
 		httpErr(w, 404, err.Error())
 		return
 	}
-	if len(out) > 800_000 {
-		out = append(out[:800_000], []byte("\n… (truncated)")...)
+	if notModified(w, r, sha) {
+		return
+	}
+	out, err := s.commitDiff(rp.Key, sha)
+	if err != nil {
+		uncacheable(w)
+		httpErr(w, 404, err.Error())
+		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write(out)

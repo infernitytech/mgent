@@ -148,6 +148,7 @@ func openDB(path string) (*sql.DB, error) {
 		`ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE issues ADD COLUMN stopped INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE nodes ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE projects ADD COLUMN max_runs INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migration %q: %w", m, err)
@@ -195,14 +196,15 @@ type Project struct {
 	Dispatch      bool           `json:"dispatch"`
 	CreatedAt     int64          `json:"created_at"`
 	Counts        map[string]int `json:"counts"`
-	Model         string         `json:"model"` // default model for the project's sessions ("" = machine default)
+	Model         string         `json:"model"`    // default model for the project's sessions ("" = machine default)
+	MaxRuns       int            `json:"max_runs"` // work + review sessions at a time, over all machines (0 = unlimited)
 }
 
-const projectCols = `id,slug,name,description,default_branch,review_mode,instructions,dispatch,created_at,model`
+const projectCols = `id,slug,name,description,default_branch,review_mode,instructions,dispatch,created_at,model,max_runs`
 
 func scanProject(r interface{ Scan(...any) error }) (*Project, error) {
 	p := &Project{}
-	err := r.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.DefaultBranch, &p.ReviewMode, &p.Instructions, &p.Dispatch, &p.CreatedAt, &p.Model)
+	err := r.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.DefaultBranch, &p.ReviewMode, &p.Instructions, &p.Dispatch, &p.CreatedAt, &p.Model, &p.MaxRuns)
 	return p, err
 }
 

@@ -1313,11 +1313,16 @@ function codeView(info, params) {
   const q = o => `/p/${slug}/code?` + new URLSearchParams(Object.fromEntries(Object.entries({ repo, ref, ...o }).filter(([, v]) => v))).toString();
 
   async function load() {
-    const repos = await api("GET", `/api/projects/${slug}/repos`);
+    // Ask for everything at once; without ?ref= the server uses the default branch.
+    const at = `${rq}ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`;
+    const content = mode === "file" ? api("GET", `/api/projects/${slug}/repo/blob?${at}`)
+      : mode === "files" ? api("GET", `/api/projects/${slug}/repo/tree?${at}`)
+      : mode === "commit" ? api("GET", `/api/projects/${slug}/repo/commit?${rq}sha=${params.get("commit")}`) : null;
+    content?.catch(() => {}); // reported where it is awaited
+    const [repos, branches] = await Promise.all([api("GET", `/api/projects/${slug}/repos`), api("GET", `/api/projects/${slug}/repo/branches?${rq}`)]);
     const cur = repos.find(r => r.name === repo) || repos[0];
     p.default_branch = cur.default_branch;
     if (!ref) ref = cur.default_branch;
-    const branches = await api("GET", `/api/projects/${slug}/repo/branches?${rq}`);
     const refSel = h("select", { style: { width: "auto" }, onchange: e => go(q({ ref: e.target.value, path, view: mode === "file" ? "files" : mode })) },
       branches.map(b => h("option", { value: b.name, selected: b.name === ref }, b.name)));
     const repoSel = repos.length > 1 ? h("select", { style: { width: "auto", fontWeight: "600" }, title: "Repository", onchange: e => go(`/p/${slug}/code?` + (e.target.value === repos[0].name ? "" : "repo=" + encodeURIComponent(e.target.value))) },
@@ -1333,7 +1338,7 @@ function codeView(info, params) {
       for (const part of path.split("/").filter(Boolean)) { acc += (acc ? "/" : "") + part; add(crumbs, [" / ", link(q({ path: acc }), part)]); }
       el.appendChild(crumbs);
       if (mode === "file") {
-        const b = await api("GET", `/api/projects/${slug}/repo/blob?${rq}ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`);
+        const b = await content;
         const raw = `/api/projects/${slug}/repo/blob?${rq}raw=1&ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`;
         el.appendChild(h("div", { class: "row hint", style: { marginBottom: "8px" } }, `${b.size} bytes`, h("span", { class: "spacer" }),
           b.lfs ? h("a", { class: "btn small", href: b.lfs.href, download: path.split("/").pop() }, `Download LFS object (${(b.lfs.size / 1048576).toFixed(1)} MB)`) : h("a", { class: "btn small", href: raw }, "Download")));
@@ -1345,7 +1350,7 @@ function codeView(info, params) {
           el.appendChild(h("div", { class: "code-view" }, pre));
         }
       } else {
-        const entries = await api("GET", `/api/projects/${slug}/repo/tree?${rq}ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`);
+        const entries = await content;
         entries.sort((a, b) => (a.type === "tree" ? 0 : 1) - (b.type === "tree" ? 0 : 1) || a.name.localeCompare(b.name));
         el.appendChild(h("table", { class: "list" }, entries.map(e => {
           const full = (path ? path + "/" : "") + e.name;
@@ -1365,7 +1370,7 @@ function codeView(info, params) {
         h("td", { class: "mono hint", style: { width: "90px" } }, c.sha.slice(0, 8)), h("td", null, c.subject, " ", c.refs && h("span", { class: "chip" }, c.refs)),
         h("td", { class: "hint" }, c.author), h("td", { class: "hint", style: { whiteSpace: "nowrap" } }, ago(c.date))))));
     } else if (mode === "commit") {
-      const txt = await api("GET", `/api/projects/${slug}/repo/commit?${rq}sha=${params.get("commit")}`);
+      const txt = await content;
       const pre = h("pre");
       for (const l of txt.split("\n")) {
         const cls = l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") ? "fhead" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : l.startsWith("@@") ? "hunk" : "";
@@ -1397,6 +1402,7 @@ function settingsView(info) {
   const review = h("select", null, [["agent", "Agent review — reviewer machines review, approved work is auto-merged"], ["human", "Human review — you approve & merge on the board"], ["none", "No review — merge as soon as the worker completes"]]
     .map(([v, n]) => h("option", { value: v, selected: p.review_mode === v }, n)));
   const dispatch = h("input", { type: "checkbox", checked: p.dispatch });
+  const maxRuns = h("input", { type: "number", min: 0, step: 1, value: p.max_runs || "", placeholder: "unlimited" });
   let projModel = p.model || "";
   const modelIn = modelInput(projModel, "machine default (e.g. opus, sonnet)", v => projModel = v);
   modelIn.oninput = e => projModel = e.target.value.trim();
@@ -1412,10 +1418,11 @@ function settingsView(info) {
       h("label", { class: "field" }, h("span", null, "Instructions for agents"), instr),
       h("label", { class: "field" }, h("span", null, "Review mode"), review),
       h("label", { class: "field" }, h("span", null, "Default model"), modelIn, h("span", { class: "hint" }, "Used for this project's sessions unless an issue sets its own. Empty = each machine's model setting (or Claude Code's default).")),
+      h("label", { class: "field" }, h("span", null, "Max concurrent tasks"), maxRuns, h("span", { class: "hint" }, "How many issues of this project are worked on or reviewed at the same time, over all machines. Empty = unlimited (the machines' slots decide). Chat and the project assistant don't count.")),
       h("label", { class: "toggle" }, dispatch, "Dispatch issues to machines automatically (uncheck to pause the project)"),
       h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "12px" } },
         h("button", { class: "btn primary", onclick: async () => {
-          await api("PATCH", `/api/projects/${p.slug}`, { name: name.value, description: desc.value, instructions: instr.value, review_mode: review.value, dispatch: dispatch.checked, model: projModel });
+          await api("PATCH", `/api/projects/${p.slug}`, { name: name.value, description: desc.value, instructions: instr.value, review_mode: review.value, dispatch: dispatch.checked, model: projModel, max_runs: Math.max(0, parseInt(maxRuns.value, 10) || 0) });
           toast("Saved"); loadOverview();
         } }, "Save"))),
     h("div", { class: "section-title" }, "Repositories & mirrors"),

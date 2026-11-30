@@ -309,6 +309,11 @@ func (s *Server) waitReason(p *Project, i *Issue, machines []*Node, running map[
 	if len(notDraining) == 0 {
 		return fmt.Sprintf("%s: updating, no new work for a few minutes", names(unpaused))
 	}
+	if p.MaxRuns > 0 {
+		if k := s.projectRunning(p.ID); k >= p.MaxRuns {
+			return fmt.Sprintf("project limit reached (%d of %d concurrent tasks running)", k, p.MaxRuns)
+		}
+	}
 	for _, n := range notDraining {
 		if running[n.ID] < n.MaxConc {
 			free = append(free, n)

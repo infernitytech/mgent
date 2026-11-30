@@ -53,6 +53,10 @@ type Server struct {
 	notify map[string]chan struct{}
 	workCh chan struct{} // closed & replaced whenever new work may be claimable
 
+	gitc *gitCache
+
+	claimMu sync.Mutex // one claimWork at a time, for limits that span machines
+
 	internalToken string // lets the server talk to its own git endpoint
 }
 
@@ -78,6 +82,7 @@ func New(dataDir, addr, downloadDir string) (*Server, error) {
 	s := &Server{
 		DataDir: dataDir, Addr: addr, DownloadDir: downloadDir, db: db,
 		hub:    newHub(),
+		gitc:   newGitCache(),
 		queues: map[string][]proto.Command{},
 		polls:  map[string]int{},
 		notify: map[string]chan struct{}{},
@@ -98,6 +103,7 @@ func New(dataDir, addr, downloadDir string) (*Server, error) {
 		rows.Close()
 		for _, k := range keys {
 			configureRepo(s.repoPath(k))
+			s.gitc.dirty[k] = time.Now() // may never have been compacted
 		}
 	}
 	return s, nil
@@ -125,6 +131,7 @@ func (s *Server) Run() error {
 	s.joinToken()
 	go s.reaper()
 	go s.mirrorLoop()
+	go s.maintenanceLoop()
 	go s.updateCheckLoop()
 	mux := http.NewServeMux()
 	s.routes(mux)

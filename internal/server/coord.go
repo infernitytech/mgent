@@ -392,6 +392,8 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 	if len(n.Projects) == 0 || (!n.HasRole("worker") && !n.HasRole("reviewer")) {
 		return nil
 	}
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(n.Projects)), ",")
 	args := []any{}
 	for _, p := range n.Projects {
@@ -414,6 +416,7 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 	rows.Close()
 
 	projects := map[int64]*Project{}
+	total := map[int64]int{} // sessions per project with a limit, over all machines
 	var cands []candidate
 	for _, i := range issues {
 		p := projects[i.ProjectID]
@@ -422,6 +425,9 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 				continue
 			}
 			projects[i.ProjectID] = p
+			if p.MaxRuns > 0 {
+				total[p.ID] = s.projectRunning(p.ID)
+			}
 		}
 		if !p.Dispatch || !canEverRun(n, i.Requires) {
 			continue
@@ -497,6 +503,9 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 			break
 		}
 		c := pick()
+		if c.project.MaxRuns > 0 && total[c.project.ID] >= c.project.MaxRuns {
+			continue // it gets a slot when one of the project's sessions ends
+		}
 		need, _ := parseGPUNeed(c.issue.Requires)
 		gpus, ok := allocGPUs(n, need, leased)
 		if !ok {
@@ -525,6 +534,7 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 		}
 		cmds = append(cmds, proto.Command{Type: "assign", Assignment: a})
 		load[c.project.ID]++
+		total[c.project.ID]++
 		verb := "started working on"
 		if c.review {
 			verb = "started reviewing"
@@ -536,6 +546,12 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 		s.emit(event{Type: "nodes"})
 	}
 	return cmds
+}
+
+// projectRunning counts the sessions that fall under Project.MaxRuns.
+func (s *Server) projectRunning(pid int64) (k int) {
+	s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE project_id=? AND status='running' AND kind NOT IN ('chat',?)`, pid, assistantKind).Scan(&k)
+	return k
 }
 
 func (s *Server) depsDone(i *Issue) bool {

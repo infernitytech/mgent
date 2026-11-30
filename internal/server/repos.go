@@ -269,6 +269,7 @@ func (s *Server) apiDeleteRepo(w http.ResponseWriter, r *http.Request) {
 	trash := filepath.Join(s.DataDir, "trash", fmt.Sprintf("%s-%s-%d", p.Slug, rp.Name, time.Now().Unix()))
 	os.MkdirAll(trash, 0o755)
 	os.Rename(s.repoPath(rp.Key), filepath.Join(trash, "repo.git"))
+	s.gitc.forget(rp.Key)
 	os.Rename(filepath.Join(s.DataDir, "lfs", rp.Key), filepath.Join(trash, "lfs"))
 	s.emit(event{Type: "repos", ProjectID: p.ID})
 	w.WriteHeader(204)
@@ -701,6 +702,7 @@ func (s *Server) pullMirror(id, pid int64, key, name string, primary bool, branc
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append(append([]string{}, gitArgs...), "fetch", "--no-tags", "--quiet", url, "+refs/heads/"+branch+":"+ref)...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true")
+	before, _ := s.gitStr(key, "rev-parse", "--verify", "--quiet", ref)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		o := string(out)
 		if strings.Contains(o, "couldn't find remote ref") {
@@ -711,6 +713,9 @@ func (s *Server) pullMirror(id, pid int64, key, name string, primary bool, branc
 	theirs, err := s.gitStr(key, "rev-parse", "--verify", ref)
 	if err != nil {
 		return nil
+	}
+	if theirs != before {
+		s.gitc.refsChanged(key)
 	}
 	host := mirrorHost(url)
 	if _, err := s.gitStr(key, "merge-base", "refs/heads/"+branch, theirs); err != nil {
