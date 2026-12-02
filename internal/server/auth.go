@@ -26,6 +26,7 @@ import (
 // Authentication model
 //   - Humans: username + password. The web UI uses a session cookie; git
 //     clients use HTTP Basic auth with the same credentials.
+//   - Agents outside mgent: access tokens (see access.go).
 //   - Machines: a runner enrolls once with the server-wide *join token* and
 //     receives its own *node token* (Bearer). Removing a machine in the UI
 //     revokes its token. Git access from runners uses the node token too.
@@ -56,9 +57,11 @@ CREATE TABLE IF NOT EXISTS settings(
 `
 
 type User struct {
-	ID        int64  `json:"id"`
-	Username  string `json:"username"`
-	CreatedAt int64  `json:"created_at"`
+	ID        int64             `json:"id"`
+	Username  string            `json:"username"`
+	CreatedAt int64             `json:"created_at"`
+	Role      string            `json:"role"`               // on every project: none | read | write | admin
+	Projects  map[string]string `json:"projects,omitempty"` // project slug → level, overriding role
 }
 
 // ---- primitives ---------------------------------------------------------------
@@ -133,7 +136,13 @@ func validUsername(u string) bool {
 	return true
 }
 
+// SetPassword sets a user's password, creating an admin if the user is missing.
 func (s *Server) SetPassword(username, pw string) error {
+	return s.setPassword(username, pw, levelAdmin, nil)
+}
+
+// setPassword sets a user's password, creating the user with these rights if missing.
+func (s *Server) setPassword(username, pw string, base int, projects map[int64]int) error {
 	if !validUsername(username) {
 		return errors.New("invalid username (letters, digits and . _ - @ only)")
 	}
@@ -149,8 +158,18 @@ func (s *Server) SetPassword(username, pw string) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		_, err = s.db.Exec(`INSERT INTO users(username,pw_hash,created_at) VALUES(?,?,?)`, username, h, now())
-		return err
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		res, err := tx.Exec(`INSERT INTO users(username,pw_hash,created_at) VALUES(?,?,?)`, username, h, now())
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		id, _ := res.LastInsertId()
+		setGrants(tx, userSubject(id), base, projects)
+		return tx.Commit()
 	}
 	// a new password logs out every session of that user
 	s.db.Exec(`DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)`, username)
@@ -410,49 +429,86 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			}
 			ctx = context.WithValue(ctx, ctxNode, id)
 
-		// git: Basic auth (user+password, or anything+node token) or Bearer node token
+		// external agents over MCP: access token
+		case p == "/mcp":
+			a := s.accessToken(bearer(r))
+			if a == nil {
+				h.Set("WWW-Authenticate", `Bearer realm="mgent"`)
+				unauthorized(w, "an mgent access token is required (Users & account → Access tokens for agents)")
+				return
+			}
+			ctx = withAccess(context.WithValue(ctx, ctxUser, a.user), a) // tools check each project
+
+		// git: Basic auth (user+password, or anything+node/access token) or Bearer node/access token
 		case strings.HasPrefix(p, "/git/"):
+			var a *access
 			if b := bearer(r); b != "" && subtle.ConstantTimeCompare([]byte(b), []byte(s.internalToken)) == 1 {
-				break
-			}
-			if id := s.nodeByToken(bearer(r)); id != "" {
-				ctx = context.WithValue(ctx, ctxNode, id)
-				break
-			}
-			if user, pw, ok := r.BasicAuth(); ok {
+				a = &access{full: true}
+			} else if id := s.nodeByToken(bearer(r)); id != "" {
+				ctx, a = context.WithValue(ctx, ctxNode, id), &access{full: true}
+			} else if t := s.accessToken(bearer(r)); t != nil {
+				a = t
+			} else if user, pw, ok := r.BasicAuth(); ok {
 				if id := s.nodeByToken(pw); id != "" {
-					ctx = context.WithValue(ctx, ctxNode, id)
-					break
-				}
-				if s.basicUserOK(r, user, pw) {
-					break
+					ctx, a = context.WithValue(ctx, ctxNode, id), &access{full: true}
+				} else if t := s.accessToken(pw); t != nil {
+					a = t
+				} else if s.basicUserOK(r, user, pw) {
+					if u, _, err := s.userByName(user); err == nil {
+						a = s.userAccess(u)
+					}
 				}
 			}
-			h.Set("WWW-Authenticate", `Basic realm="mgent", charset="UTF-8"`)
-			http.Error(w, "authentication required", 401)
-			return
+			if a == nil {
+				h.Set("WWW-Authenticate", `Basic realm="mgent", charset="UTF-8"`)
+				http.Error(w, "authentication required", 401)
+				return
+			}
+			pid, _ := s.routeProject(p)
+			if !a.canRead(pid) {
+				http.Error(w, "you don't have access to this repository", 403)
+				return
+			}
+			ctx = withLevel(withAccess(ctx, a), a.level(pid))
 
 		// artifacts: machines (agents) use their node token
 		case isArtifactPath(p) && bearer(r) != "" && s.nodeByToken(bearer(r)) != "":
 			ctx = context.WithValue(ctx, ctxNode, s.nodeByToken(bearer(r)))
 
-		// UI API: session cookie
+		// UI API: session cookie, or an access token (Bearer) for agents and scripts
 		case strings.HasPrefix(p, "/api/"):
-			u := s.sessionUser(r)
-			if u == nil { // scripts: curl -u user:password
-				if name, pw, ok := r.BasicAuth(); ok && s.basicUserOK(r, name, pw) {
-					u, _, _ = s.userByName(name)
+			a := s.accessToken(bearer(r))
+			if a != nil {
+				if sessionOnly(p) {
+					httpErr(w, 403, "access tokens can't manage accounts or tokens — sign in to the web UI")
+					return
 				}
+			} else {
+				u := s.sessionUser(r)
+				if u == nil { // scripts: curl -u user:password
+					if name, pw, ok := r.BasicAuth(); ok && s.basicUserOK(r, name, pw) {
+						u, _, _ = s.userByName(name)
+					}
+				}
+				if u == nil {
+					unauthorized(w, "not logged in")
+					return
+				}
+				if r.Method != "GET" && r.Method != "HEAD" && !sameOrigin(r) {
+					httpErr(w, 403, "cross-origin request refused")
+					return
+				}
+				a = s.userAccess(u)
 			}
-			if u == nil {
-				unauthorized(w, "not logged in")
+			level := a.server()
+			if pid, ok := s.routeProject(p); ok {
+				level = a.level(pid)
+			}
+			if need := routeLevel(r.Method, p); level < need {
+				forbidden(w, level, need)
 				return
 			}
-			if r.Method != "GET" && r.Method != "HEAD" && !sameOrigin(r) {
-				httpErr(w, 403, "cross-origin request refused")
-				return
-			}
-			ctx = context.WithValue(ctx, ctxUser, u)
+			ctx = withLevel(withAccess(context.WithValue(ctx, ctxUser, a.user), a), level)
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -462,6 +518,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) apiAuth(w http.ResponseWriter, r *http.Request) {
 	if u := s.sessionUser(r); u != nil {
+		a := s.userAccess(u)
+		u.Projects = s.projectNames(a.u)
 		writeJSON(w, map[string]any{"user": u})
 		return
 	}
@@ -512,51 +570,105 @@ func (s *Server) apiUsers(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	defer rows.Close()
-	out := []User{}
+	out := []*User{}
 	for rows.Next() {
 		var u User
 		rows.Scan(&u.ID, &u.Username, &u.CreatedAt)
-		out = append(out, u)
+		out = append(out, &u)
+	}
+	rows.Close()
+	for _, u := range out {
+		g := s.loadGrants(userSubject(u.ID))
+		u.Role, u.Projects = levelName(g.base), s.projectNames(g)
 	}
 	writeJSON(w, out)
 }
 
+// userRights reads a role and project levels from a request.
+func (s *Server) userRights(role string, projects map[string]string) (int, map[int64]int, error) {
+	base, ok := parseLevel(role)
+	if !ok {
+		return 0, nil, errors.New("role must be none, read, write or admin")
+	}
+	pl, err := s.projectLevels(projects, levelWrite)
+	return base, pl, err
+}
+
 func (s *Server) apiCreateUser(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Username, Password string }
+	var in struct {
+		Username, Password, Role string
+		Projects                 map[string]string
+	}
 	if err := readJSON(r, &in); err != nil {
 		httpErr(w, 400, err.Error())
 		return
 	}
 	in.Username = strings.TrimSpace(in.Username)
+	base, projects, err := s.userRights(firstNonEmpty(in.Role, "write"), in.Projects)
+	if err != nil {
+		httpErr(w, 400, err.Error())
+		return
+	}
 	if _, _, err := s.userByName(in.Username); err == nil {
 		httpErr(w, 409, "user already exists")
 		return
 	}
-	if err := s.SetPassword(in.Username, in.Password); err != nil {
+	if err := s.setPassword(in.Username, in.Password, base, projects); err != nil {
 		httpErr(w, 400, err.Error())
 		return
 	}
-	log.Printf("auth: %s created user %s", userFrom(r).Username, in.Username)
+	log.Printf("auth: %s created user %s (%s, %d project(s))", userFrom(r).Username, in.Username, levelName(base), len(projects))
 	w.WriteHeader(204)
 }
 
 func (s *Server) apiUpdateUser(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Password string `json:"password"`
-		Current  string `json:"current"`
+		Password string            `json:"password"`
+		Current  string            `json:"current"`
+		Role     string            `json:"role"`     // with projects: replaces the user's rights
+		Projects map[string]string `json:"projects"` // slug → none | read | write
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpErr(w, 400, err.Error())
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	me := userFrom(r)
+	admin := accessFrom(r).admin()
+	if id != me.ID && !admin {
+		httpErr(w, 403, "only admins can change other accounts")
+		return
+	}
 	var name, h string
 	if err := s.db.QueryRow(`SELECT username,pw_hash FROM users WHERE id=?`, id).Scan(&name, &h); err != nil {
 		httpErr(w, 404, "no such user")
 		return
 	}
-	me := userFrom(r)
+	if in.Role != "" || in.Projects != nil {
+		if !admin {
+			httpErr(w, 403, "only admins can change rights")
+			return
+		}
+		old := s.loadGrants(userSubject(id))
+		base, projects, err := s.userRights(firstNonEmpty(in.Role, levelName(old.base)), in.Projects)
+		if err != nil {
+			httpErr(w, 400, err.Error())
+			return
+		}
+		if in.Projects == nil {
+			projects = old.projects
+		}
+		if old.base == levelAdmin && base != levelAdmin && s.adminCount(id) == 0 {
+			httpErr(w, 400, errLastAdmin.Error())
+			return
+		}
+		setGrants(s.db, userSubject(id), base, projects)
+		log.Printf("auth: %s set the rights of %s: %s, %d project(s)", me.Username, name, levelName(base), len(projects))
+		if in.Password == "" {
+			w.WriteHeader(204)
+			return
+		}
+	}
 	if id == me.ID && !checkPassword(h, in.Current) {
 		httpErr(w, 403, "current password is wrong")
 		return
@@ -583,6 +695,13 @@ func (s *Server) apiDeleteUser(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "you can't delete your own account")
 		return
 	}
+	if s.loadGrants(userSubject(id)).base == levelAdmin && s.adminCount(id) == 0 {
+		httpErr(w, 400, errLastAdmin.Error())
+		return
+	}
+	s.db.Exec(`DELETE FROM access WHERE subject IN (SELECT 'token:'||id FROM access_tokens WHERE user_id=?)`, id)
+	s.db.Exec(`DELETE FROM access_tokens WHERE user_id=?`, id)
+	s.db.Exec(`DELETE FROM access WHERE subject=?`, userSubject(id))
 	s.db.Exec(`DELETE FROM sessions WHERE user_id=?`, id)
 	s.db.Exec(`DELETE FROM users WHERE id=?`, id)
 	s.forgetBasicCache()

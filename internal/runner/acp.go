@@ -101,7 +101,7 @@ func (b acpBackend) run(s *session, messages []string) error {
 		}
 		params := map[string]any{"cwd": s.dir, "mcpServers": []any{map[string]any{
 			"name": "mgent", "command": s.r.self, "args": s.mcpArgs(b.maxWait),
-			"env": []any{map[string]string{"name": "MC_TOKEN", "value": s.r.token}},
+			"env": []any{map[string]string{"name": "MC_TOKEN", "value": s.r.tok()}},
 		}}}
 		var sess struct {
 			ID     string `json:"sessionId"`

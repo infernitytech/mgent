@@ -337,3 +337,13 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border2
 .spec-ed select, .model-pick select { width: auto; max-width: 320px; }
 .agent-models { display: grid; grid-template-columns: max-content max-content 1fr; gap: 6px 12px; align-items: center; }
 .field .agent-models { grid-template-columns: max-content 1fr; }
+
+/* read-only forms (viewers; machines page for non-admins) */
+.locked :is(input, textarea, select):disabled { background: transparent; border-style: dashed; color: var(--text); opacity: 1; cursor: default; }
+.locked .seg button:disabled { cursor: default; }
+.locked .seg button:disabled:not(.on) { opacity: .55; }
+.access-ed .field select { width: auto; }
+.access-projects td { padding: 4px 8px 4px 0; }
+.access-projects select { width: auto; }
+details.add-user { margin-top: 10px; }
+details.add-user > summary { cursor: pointer; font-weight: 600; }

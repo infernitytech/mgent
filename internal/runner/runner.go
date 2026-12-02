@@ -43,7 +43,8 @@ type credentials struct {
 type Runner struct {
 	cfg    Config
 	nodeID string
-	token  string // node token (Bearer)
+	token  string // node token (Bearer); read it with tok(), other goroutines post while register() replaces it
+	idMu   sync.RWMutex
 	http   *http.Client
 	self   string // path of this executable (used as MCP server command)
 
@@ -116,7 +117,8 @@ func New(cfg Config) (*Runner, error) {
 		r.nodeID = strings.TrimSpace(string(b)) // pre-auth versions
 	}
 	if creds.Token != "" {
-		r.nodeID, r.token = creds.NodeID, creds.Token
+		r.nodeID = creds.NodeID
+		r.setToken(creds.Token)
 	}
 	// `mgent artifact …` in agent shells: a link to this binary on the session's PATH.
 	bin := filepath.Join(cfg.WorkDir, "bin")
@@ -132,19 +134,31 @@ func New(cfg Config) (*Runner, error) {
 }
 
 func (r *Runner) saveCredentials() error {
-	b, _ := json.MarshalIndent(credentials{Server: r.cfg.Server, NodeID: r.nodeID, Token: r.token}, "", "  ")
+	b, _ := json.MarshalIndent(credentials{Server: r.cfg.Server, NodeID: r.nodeID, Token: r.tok()}, "", "  ")
 	return os.WriteFile(filepath.Join(r.cfg.WorkDir, "credentials.json"), b, 0o600)
 }
 
 // gitEnv makes git (and git-lfs) send the node token to the mgent server
 // only, without writing it into any repository config.
 func (r *Runner) gitEnv() []string {
-	if r.token == "" {
+	if r.tok() == "" {
 		return nil
 	}
 	return []string{"GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=http." + r.cfg.Server + "/.extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: Bearer " + r.token}
+		"GIT_CONFIG_VALUE_0=Authorization: Bearer " + r.tok()}
+}
+
+func (r *Runner) tok() string {
+	r.idMu.RLock()
+	defer r.idMu.RUnlock()
+	return r.token
+}
+
+func (r *Runner) setToken(t string) {
+	r.idMu.Lock()
+	r.token = t
+	r.idMu.Unlock()
 }
 
 func (r *Runner) post(path string, in, out any) error {
@@ -158,8 +172,8 @@ func (r *Runner) postCtx(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if r.token != "" {
-		req.Header.Set("Authorization", "Bearer "+r.token)
+	if r.tok() != "" {
+		req.Header.Set("Authorization", "Bearer "+r.tok())
 	}
 	resp, err := r.http.Do(req)
 	if err != nil {
@@ -209,7 +223,7 @@ func (r *Runner) RegisterRequest() proto.RegisterRequest {
 
 func (r *Runner) register() error {
 	req := r.RegisterRequest()
-	if r.token == "" {
+	if r.tok() == "" {
 		if r.cfg.JoinToken == "" {
 			return errors.New("this machine is not enrolled yet: run `mgent-runner enroll --server URL --token <join token>` (the command is shown under Machines → Add a machine)")
 		}
@@ -218,20 +232,22 @@ func (r *Runner) register() error {
 	var resp proto.RegisterResponse
 	err := r.post("/api/runner/register", req, &resp)
 	var he *httpError
-	if errors.As(err, &he) && he.code == 401 && r.token != "" {
+	if errors.As(err, &he) && he.code == 401 && r.tok() != "" {
 		// The machine was enrolled again (install script / `enroll`) while this
 		// process kept running: the new identity is on disk, the old token is
 		// revoked. Adopt it instead of failing until someone restarts us.
-		if c := loadCredentials(r.cfg.WorkDir); c.Token != "" && c.Token != r.token {
+		if c := loadCredentials(r.cfg.WorkDir); c.Token != "" && c.Token != r.tok() {
 			log.Printf("machine token rejected; using the newer enrollment in credentials.json (machine %s)", c.NodeID)
-			r.token, r.nodeID = c.Token, c.NodeID
+			r.setToken(c.Token)
+			r.nodeID = c.NodeID
 			req.NodeID = c.NodeID
 			err = r.post("/api/runner/register", req, &resp)
 		}
 	}
-	if errors.As(err, &he) && he.code == 401 && r.token != "" && r.cfg.JoinToken != "" {
+	if errors.As(err, &he) && he.code == 401 && r.tok() != "" && r.cfg.JoinToken != "" {
 		log.Printf("machine token rejected; enrolling again with the join token")
-		r.token, req.JoinToken = "", r.cfg.JoinToken
+		r.setToken("")
+		req.JoinToken = r.cfg.JoinToken
 		err = r.post("/api/runner/register", req, &resp)
 	}
 	if err != nil {
@@ -241,7 +257,7 @@ func (r *Runner) register() error {
 	r.applyBackends(resp.Backends)
 	defer r.maybeSelfUpdate(resp.ServerVersion)
 	if resp.NodeToken != "" {
-		r.token = resp.NodeToken
+		r.setToken(resp.NodeToken)
 		if err := r.saveCredentials(); err != nil {
 			return fmt.Errorf("saving credentials: %w", err)
 		}
@@ -527,7 +543,7 @@ func Doctor(cfg Config) {
 	}
 	resp.Body.Close()
 	fmt.Println("Server reachable:", r.cfg.Server)
-	if r.token == "" {
+	if r.tok() == "" {
 		fmt.Println("Not enrolled yet: run `mgent-runner enroll --server", r.cfg.Server, "--token <join token>`")
 	} else {
 		fmt.Println("Enrolled as machine", r.nodeID)

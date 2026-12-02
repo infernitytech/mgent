@@ -28,7 +28,7 @@ func (s *session) agentCommand(path string, args ...string) *exec.Cmd {
 		"MGENT_PROJECT="+s.a.ProjectSlug,
 	)
 	// The artifact CLI (`mgent artifact …`) authenticates with the machine token.
-	cmd.Env = append(cmd.Env, "MC_TOKEN="+s.r.token,
+	cmd.Env = append(cmd.Env, "MC_TOKEN="+s.r.tok(),
 		"PATH="+filepath.Join(s.r.cfg.WorkDir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd.Env = append(cmd.Env, s.r.gitEnv()...) // git push/pull from the agent's shell is authenticated
 	for k, v := range s.a.Env {                // e.g. CUDA_VISIBLE_DEVICES: only this session's GPUs

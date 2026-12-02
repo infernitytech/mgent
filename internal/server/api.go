@@ -75,10 +75,45 @@ func (s *Server) allProjects() []*Project {
 }
 
 func (s *Server) apiOverview(w http.ResponseWriter, r *http.Request) {
+	a := accessFrom(r)
 	nodes, _ := s.listNodes()
 	var cost float64
-	s.db.QueryRow(`SELECT COALESCE(SUM(cost_usd),0) FROM runs`).Scan(&cost)
-	writeJSON(w, map[string]any{"version": proto.Version, "latest_version": latestRelease(), "open_questions": s.openQuestionCount(), "projects": nz2(s.allProjects()), "nodes": nzn(nodes), "total_cost_usd": cost})
+	var openQ int
+	projects := s.visibleProjects(a)
+	for _, p := range projects {
+		var c float64
+		var q int
+		s.db.QueryRow(`SELECT COALESCE(SUM(cost_usd),0) FROM runs WHERE project_id=?`, p.ID).Scan(&c)
+		s.db.QueryRow(`SELECT COUNT(*) FROM questions WHERE status='open' AND project_id=?`, p.ID).Scan(&q)
+		cost, openQ = cost+c, openQ+q
+	}
+	writeJSON(w, map[string]any{"version": proto.Version, "latest_version": latestRelease(), "open_questions": openQ, "projects": nz2(projects), "nodes": nzn(visibleRuns(nodes, a)), "total_cost_usd": cost})
+}
+
+// visibleProjects are the projects the caller may read, each with the caller's level.
+func (s *Server) visibleProjects(a *access) []*Project {
+	var out []*Project
+	for _, p := range s.allProjects() {
+		if l := a.level(p.ID); l >= levelRead {
+			p.Access = levelName(l)
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// visibleRuns leaves out the machines' sessions on projects the caller can't read.
+func visibleRuns(nodes []*Node, a *access) []*Node {
+	for _, n := range nodes {
+		active := []Run{}
+		for _, r := range n.Active {
+			if a.canRead(r.ProjectID) {
+				active = append(active, r)
+			}
+		}
+		n.Active = active
+	}
+	return nodes
 }
 
 func nz2(p []*Project) []*Project {
@@ -95,7 +130,7 @@ func nzn(n []*Node) []*Node {
 }
 
 func (s *Server) apiProjects(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, nz2(s.allProjects()))
+	writeJSON(w, nz2(s.visibleProjects(accessFrom(r))))
 }
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9._-]+`)
@@ -171,6 +206,7 @@ func (s *Server) apiProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.projectCounts(p)
+	p.Access = levelName(accessFrom(r).level(p.ID))
 	var nodes []string
 	rows, _ := s.db.Query(`SELECT node_id FROM node_projects WHERE project_id=?`, p.ID)
 	for rows != nil && rows.Next() {
@@ -347,7 +383,7 @@ func (s *Server) apiDeleteProject(w http.ResponseWriter, r *http.Request) {
 		`DELETE FROM comments WHERE issue_id IN (SELECT id FROM issues WHERE project_id=?)`,
 		`DELETE FROM run_events WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)`,
 		`DELETE FROM runs WHERE project_id=?`, `DELETE FROM issues WHERE project_id=?`,
-		`DELETE FROM messages WHERE project_id=?`, `DELETE FROM node_projects WHERE project_id=?`,
+		`DELETE FROM messages WHERE project_id=?`, `DELETE FROM node_projects WHERE project_id=?`, `DELETE FROM access WHERE project_id=?`,
 		`DELETE FROM chat_sessions WHERE project_id=?`,
 		`DELETE FROM assistants WHERE project_id=?`,
 		`DELETE FROM mirrors WHERE repo_id IN (SELECT id FROM repos WHERE project_id=?)`, `DELETE FROM repos WHERE project_id=?`,
@@ -414,7 +450,7 @@ func (s *Server) apiCreateIssue(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
-	i, err := s.createIssue(p, in, "human")
+	i, err := s.createIssue(p, in, authorName(r))
 	if err != nil {
 		httpErr(w, 400, err.Error())
 		return
@@ -443,7 +479,7 @@ func (s *Server) apiUpdateIssue(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
-	i, err := s.updateIssue(p, i, in, "human")
+	i, err := s.updateIssue(p, i, in, authorName(r))
 	if err != nil {
 		httpErr(w, 400, err.Error())
 		return
@@ -477,18 +513,28 @@ func (s *Server) apiComment(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "body required")
 		return
 	}
-	cid := s.addComment(i.ID, "human", in.Body)
+	cid := s.commentIssue(p, i, authorName(r), in.Body)
 	if in.GitHub {
 		s.ghQueueComment(i.ID, cid, in.Body)
 	}
-	// If an agent is working on it right now, tell it.
+	w.WriteHeader(204)
+}
+
+// commentIssue adds a comment from a person or an outside agent and passes it
+// on to the agent working on the issue right now, if any.
+func (s *Server) commentIssue(p *Project, i *Issue, author, body string) int64 {
+	cid := s.addComment(i.ID, author, body)
 	if i.RunID != "" {
 		if run, err := s.runByID(i.RunID); err == nil && run.Status == "running" {
-			s.injectIntoRun(run, fmt.Sprintf("[Human comment on issue #%d]\n%s", i.Number, in.Body))
+			from := "Human comment"
+			if author != "human" {
+				from = "Comment from " + author
+			}
+			s.injectIntoRun(run, fmt.Sprintf("[%s on issue #%d]\n%s", from, i.Number, body))
 		}
 	}
 	s.issueChanged(p.ID)
-	w.WriteHeader(204)
+	return cid
 }
 
 func (s *Server) apiMerge(w http.ResponseWriter, r *http.Request) {
@@ -497,7 +543,7 @@ func (s *Server) apiMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cancelIssueRun(i)
-	if err := s.mergeIssue(p, i, "human"); err != nil {
+	if err := s.mergeIssue(p, i, authorName(r)); err != nil {
 		s.issueChanged(p.ID)
 		httpErr(w, 409, err.Error())
 		return
@@ -517,7 +563,7 @@ func (s *Server) apiRequestChanges(w http.ResponseWriter, r *http.Request) {
 	readJSON(r, &in)
 	s.cancelIssueRun(i)
 	s.db.Exec(`UPDATE issues SET status='todo', run_id='', attempts=0, updated_at=? WHERE id=?`, now(), i.ID)
-	s.addComment(i.ID, "human", "🔁 Changes requested:\n\n"+in.Body)
+	s.addComment(i.ID, authorName(r), "🔁 Changes requested:\n\n"+in.Body)
 	s.issueChanged(p.ID)
 	s.workAvailable()
 	w.WriteHeader(204)
@@ -552,25 +598,34 @@ func (s *Server) apiPostMessage(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "body required")
 		return
 	}
-	m := s.postMessage(p.ID, "human", in.Target, in.Body)
-	if in.Silent {
-		writeJSON(w, map[string]any{"message": m, "delivery": "posted only"})
-		return
-	}
-	if in.Target == AssistantTarget {
-		note := s.messageAssistant(p, "human", in.Body)
-		s.postMessage(p.ID, "system", "", "↳ "+note)
-		writeJSON(w, map[string]any{"message": m, "delivery": note})
-		return
-	}
-	var targets []*Node
-	if in.Target != "" {
-		n, err := s.node(in.Target)
-		if err != nil {
+	if in.Target != "" && in.Target != AssistantTarget {
+		if _, err := s.node(in.Target); err != nil {
 			httpErr(w, 404, "unknown machine")
 			return
 		}
-		targets = []*Node{n}
+	}
+	m, note := s.chatFrom(p, authorName(r), in.Target, in.Body, in.Silent)
+	writeJSON(w, map[string]any{"message": m, "delivery": note})
+}
+
+// chatFrom posts a chat message from a person or an outside agent and
+// delivers it: to the project assistant, one machine (target = node id) or
+// every machine on the project. silent only posts it.
+func (s *Server) chatFrom(p *Project, author, target, body string, silent bool) (Message, string) {
+	m := s.postMessage(p.ID, author, target, body)
+	if silent {
+		return m, "posted only"
+	}
+	if target == AssistantTarget {
+		note := s.messageAssistant(p, author, body)
+		s.postMessage(p.ID, "system", "", "↳ "+note)
+		return m, note
+	}
+	var targets []*Node
+	if target != "" {
+		if n, err := s.node(target); err == nil {
+			targets = []*Node{n}
+		}
 	} else {
 		nodes, _ := s.listNodes()
 		for _, n := range nodes {
@@ -581,9 +636,9 @@ func (s *Server) apiPostMessage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	note := s.deliverChat(p, targets, "human", in.Body)
+	note := s.deliverChat(p, targets, author, body)
 	s.postMessage(p.ID, "system", "", "↳ "+note)
-	writeJSON(w, map[string]any{"message": m, "delivery": note})
+	return m, note
 }
 
 // ---- runs ----------------------------------------------------------------------
@@ -795,7 +850,7 @@ func (s *Server) apiNodes(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, nzn(nodes))
+	writeJSON(w, nzn(visibleRuns(nodes, accessFrom(r))))
 }
 
 func (s *Server) apiUpdateNode(w http.ResponseWriter, r *http.Request) {

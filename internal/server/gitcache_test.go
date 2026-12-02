@@ -38,7 +38,9 @@ func browse(s *Server, h http.HandlerFunc, query, etag string) *httptest.Respons
 // What the browser shows must follow pushes, merges and removals at once.
 func TestGitCacheFollowsRefs(t *testing.T) {
 	s := testRepo(t)
-	srv := httptest.NewServer(http.HandlerFunc(s.handleGit))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handleGit(w, r.WithContext(withLevel(r.Context(), levelAdmin)))
+	}))
 	defer srv.Close()
 	wd := t.TempDir()
 	git := func(args ...string) {

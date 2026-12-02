@@ -144,7 +144,7 @@ If you use a self-built image, run `make serve-image` again, paste the command, 
 
 ## 8. People and git
 
-- **Users & account**: add users (everyone has full access), change passwords.
+- **Users & account**: add users with their rights (no access, read or read & write on every project, exceptions per project, or admin), change passwords, and create access tokens for your own agents (MCP).
 - Git uses the same accounts:
   ```sh
   git clone https://mgent.example.com:8943/git/<project>.git          # primary repository

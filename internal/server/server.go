@@ -137,6 +137,7 @@ func fileModTime(f *os.File) time.Time {
 }
 
 func (s *Server) Run() error {
+	s.migrateAccess()
 	s.ensureAdmin()
 	s.joinToken()
 	go s.reaper()
@@ -227,6 +228,10 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("PATCH /api/users/{id}", s.apiUpdateUser)
 	m.HandleFunc("DELETE /api/users/{id}", s.apiDeleteUser)
 	m.HandleFunc("GET /api/runner-setup", s.apiRunnerSetup)
+	m.HandleFunc("GET /api/tokens", s.apiTokens)
+	m.HandleFunc("POST /api/tokens", s.apiCreateToken)
+	m.HandleFunc("DELETE /api/tokens/{id}", s.apiDeleteToken)
+	m.HandleFunc("/mcp", s.handleMCP)
 	m.HandleFunc("POST /api/runner-setup/rotate", s.apiRunnerSetup)
 
 	// UI API
@@ -355,17 +360,25 @@ type event struct {
 
 type hub struct {
 	mu   sync.Mutex
-	subs map[chan []byte]struct{}
+	subs map[chan hubMsg]struct{}
 }
 
-func newHub() *hub { return &hub{subs: map[chan []byte]struct{}{}} }
+// hubMsg is an event for the browsers; project events only reach people who
+// may read that project.
+type hubMsg struct {
+	project int64
+	b       []byte
+}
+
+func newHub() *hub { return &hub{subs: map[chan hubMsg]struct{}{}} }
 
 func (s *Server) emit(e event) {
 	b, _ := json.Marshal(e)
+	m := hubMsg{e.ProjectID, b}
 	s.hub.mu.Lock()
 	for c := range s.hub.subs {
 		select {
-		case c <- b:
+		case c <- m:
 		default: // slow client: drop
 		}
 	}
@@ -381,7 +394,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	c := make(chan []byte, 512)
+	c := make(chan hubMsg, 512)
+	a := accessFrom(r)
+	reload := time.NewTicker(30 * time.Second) // rights changed meanwhile
+	defer reload.Stop()
 	s.hub.mu.Lock()
 	s.hub.subs[c] = struct{}{}
 	s.hub.mu.Unlock()
@@ -398,9 +414,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case b := <-c:
+		case <-reload.C:
+			if a != nil && a.user != nil && a.token == nil {
+				a = s.userAccess(a.user)
+			}
+		case m := <-c:
+			if m.project != 0 && !a.canRead(m.project) {
+				continue
+			}
 			w.Write([]byte("data: "))
-			w.Write(b)
+			w.Write(m.b)
 			w.Write([]byte("\n\n"))
 			fl.Flush()
 		case <-t.C:

@@ -169,6 +169,30 @@ const S = { overview: { projects: [], nodes: [] }, view: null, drawer: null };
 const projectBySlug = slug => S.overview.projects.find(p => p.slug === slug);
 const nodeName = id => (S.overview.nodes.find(n => n.id === id) || {}).name || id;
 
+// ---------- rights ----------
+// Users and access tokens have a level on every project (none, read, write;
+// admin: also users, machines, server settings), which single projects can
+// override. The server enforces all of it; the UI only leaves out what would be refused.
+const LEVEL = { none: 0, read: 1, write: 2, admin: 3 };
+const ROLE_NAME = { none: "No access (only the projects listed)", read: "Read only", write: "Read & write", admin: "Admin — also users, machines and server settings" };
+const PROJECT_LEVEL_NAME = { none: "No access", read: "Read only", write: "Read & write" };
+// levelOf: the current user's level on a project (from the overview), or server-wide.
+const levelOf = slug => slug ? (S.overview.projects.find(p => p.slug === slug)?.access || "none") : (S.user?.role || "none");
+const can = (level, slug) => (LEVEL[levelOf(slug)] || 0) >= LEVEL[level];
+// lock makes a rendered form read-only for people without the level: fields are
+// disabled, segmented choices stay visible, other buttons disappear.
+function lock(el, level = "write", slug) {
+  if (!el || can(level, slug)) return el;
+  el.classList.add("locked");
+  el.querySelectorAll("input, select, textarea").forEach(x => { if (!x.closest("[data-ro]")) x.disabled = true; });
+  el.querySelectorAll("button").forEach(x => {
+    if (x.closest("[data-ro]")) return;
+    if (x.closest(".seg")) x.disabled = true;
+    else x.style.display = "none";
+  });
+  return el;
+}
+
 async function loadOverview() {
   S.overview = await api("GET", "/api/overview");
   renderSidebar();
@@ -231,9 +255,10 @@ function renderSidebar() {
         const parts = [active && `${active} active`, queued && `${queued} queued`].filter(Boolean);
         return link(`/p/${p.slug}`, p.name, h("span", { class: "count", title: "active = in progress or in review · queued = To do and reviews waiting for a reviewer" }, parts.join(" · ")));
       }),
-      h("a", { href: "#", onclick: e => { e.preventDefault(); newProjectModal(); } }, "+ New project")),
+      can("write") ? h("a", { href: "#", onclick: e => { e.preventDefault(); newProjectModal(); } }, "+ New project") : null),
     h("div", { class: "sidebar-foot" },
       h("div", { class: "row", style: { gap: "6px", marginBottom: "4px" } }, "👤 ", h("b", null, S.user ? S.user.username : ""),
+        S.user && S.user.role !== "admin" ? h("span", { class: "chip", title: "Your access on projects not listed separately: " + ROLE_NAME[S.user.role] }, S.user.role === "write" ? "read & write" : S.user.role === "read" ? "read only" : "per project") : null,
         h("a", { href: "#", style: { marginLeft: "auto" }, onclick: async e => { e.preventDefault(); await api("POST", "/api/logout"); location.href = "/"; } }, "Log out")),
       h("span", null, `${S.overview.version || ""} · spent ${money(S.overview.total_cost_usd)}`),
       S.overview.latest_version ? h("div", null, h("a", { href: "https://github.com/infernitytech/mgent/releases", target: "_blank", rel: "noopener" }, `⬆ ${S.overview.latest_version} available`)) : null),
@@ -283,7 +308,8 @@ function connectEvents() {
 }
 
 // ---------- talking to one running agent ----------
-function agentMessageBox(runId, onSent) {
+function agentMessageBox(runId, onSent, slug) {
+  if (!can("write", slug)) return null;
   const ta = h("textarea", { "data-f": "agentmsg-" + runId, rows: 2, placeholder: "e.g. \"Use the existing auth middleware instead\" — Enter sends, Shift+Enter new line", style: { width: "100%" } });
   const send = async () => {
     const body = ta.value.trim();
@@ -386,9 +412,9 @@ function switchModelModal(run, onDone) {
     close => [h("button", { class: "btn", onclick: close }, "Cancel"),
       h("button", { class: "btn primary", onclick: async () => { await api("POST", `/api/runs/${run.id}/restart`, { model }); close(); toast(`Restarting with ${model ? specLabel(model) : "the default agent"}…`); onDone && onDone(); } }, "Restart")]);
 }
-function messageAgentModal(runId, what, who) {
+function messageAgentModal(runId, what, who, slug) {
   let closeFn;
-  const box = agentMessageBox(runId, () => closeFn && closeFn());
+  const box = agentMessageBox(runId, () => closeFn && closeFn(), slug);
   modal(`Message ${who || "the agent"}`, h("div", null, h("p", { class: "hint", style: { marginTop: 0 } }, `Working on ${what}. Your message is injected into its live session (like typing into its chat).`), box,
     h("p", { class: "hint" }, link(`/runs/${runId}`, "Open the live view →"))),
     close => { closeFn = close; return [h("button", { class: "btn", onclick: close }, "Close")]; });
@@ -489,7 +515,7 @@ function dashboardView() {
         stat("Agents running", runs.length), stat("Total spend (API-equiv.)", money(S.overview.total_cost_usd))),
       h("div", { class: "section-title" }, "Projects"),
       projects.length ? h("div", { class: "grid" }, projects.map(projectCard)) :
-        h("div", { class: "card empty" }, "No projects yet. ", h("a", { href: "#", onclick: e => { e.preventDefault(); newProjectModal(); } }, "Create the first one.")),
+        h("div", { class: "card empty" }, "No projects yet. ", can("write") ? h("a", { href: "#", onclick: e => { e.preventDefault(); newProjectModal(); } }, "Create the first one.") : null),
       h("div", { class: "section-title" }, "Running agents"),
       runs.length ? runTable(runs, true) : h("div", { class: "card empty" }, nodes.length ? "All machines idle." : ["No machines yet — see ", link("/machines", "Machines"), "."]),
     ]);
@@ -594,7 +620,7 @@ function agentTile(r) {
   return h("div", { class: "agent-tile" + (r.stopping ? " stopping" : ""), "data-run": r.id, onclick: () => go(`/runs/${r.id}`), title: "Watch this agent" },
     h("div", { class: "row", style: { gap: "6px" } }, h("span", { class: "dot busy" }), h("b", { style: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } }, r.node_name), h("span", { class: "mono hint" }, "/" + r.id.slice(0, 6)),
       h("span", { class: "spacer" }),
-      h("button", { class: "icon-btn", title: "Message this agent", onclick: e => { e.stopPropagation(); messageAgentModal(r.id, runTask(r), `${r.node_name}/${r.id.slice(0, 6)}`); } }, "💬"),
+      can("write", r.project_slug) && h("button", { class: "icon-btn", title: "Message this agent", onclick: e => { e.stopPropagation(); messageAgentModal(r.id, runTask(r), `${r.node_name}/${r.id.slice(0, 6)}`, r.project_slug); } }, "💬"),
       r.stopping ? h("span", { class: "chip warn", title: "Its issue was moved — this session is being stopped (work so far is saved on the branch)" }, "stopping…")
         : kindChip(r)),
     h("div", { class: "agent-task" }, runTask(r)),
@@ -640,7 +666,7 @@ function boardView(info) {
     const agent = i.run_id && data.agents.find(r => r.id === i.run_id);
     const stuck = i.no_machine;
     return h("div", {
-      class: `issue-card p${i.priority}` + (agent ? " live" : ""), draggable: "true", "data-id": i.id,
+      class: `issue-card p${i.priority}` + (agent ? " live" : ""), draggable: can("write", slug) ? "true" : "false", "data-id": i.id,
       ondragstart: e => { dragId = i.id; e.dataTransfer.effectAllowed = "move"; e.target.classList.add("dragging"); },
       ondragend: e => { e.target.classList.remove("dragging"); },
       onclick: () => openIssue(slug, i.number),
@@ -652,7 +678,7 @@ function boardView(info) {
         i.github && h("span", { class: "chip" + (i.github.error ? " bad" : ""), title: i.github.error ? `Sync with ${i.github.repo}#${i.github.number} failed: ${i.github.error}` : `Synced with GitHub ${i.github.repo}#${i.github.number}` }, "GH " + i.github.number),
         i.github && i.github.pending ? h("span", { class: "chip warn", title: "Changes on GitHub wait for your approval — click to review" }, `⏳ ${i.github.pending} to approve`) : null,
         h("span", { class: "spacer" }),
-        agent && h("button", { class: "icon-btn", title: `Message ${agent.node_name}/${agent.id.slice(0, 6)} (injected into its session)`, onclick: e => { e.stopPropagation(); messageAgentModal(agent.id, `#${i.number} ${i.title}`, i.assignee); } }, "💬"),
+        agent && can("write", slug) && h("button", { class: "icon-btn", title: `Message ${agent.node_name}/${agent.id.slice(0, 6)} (injected into its session)`, onclick: e => { e.stopPropagation(); messageAgentModal(agent.id, `#${i.number} ${i.title}`, i.assignee, slug); } }, "💬"),
         i.run_id && h("span", { class: "dot busy", title: `${i.assignee} is on it` })),
       h("div", { class: "t" }, i.title),
       h("div", { class: "meta" },
@@ -675,7 +701,7 @@ function boardView(info) {
     else if (hidden > 0) foot = link(`/p/${slug}/list?status=${status}${filter ? "&q=" + encodeURIComponent(filter) : ""}`, `+ ${hidden} more — open in list →`);
     const col = h("div", { class: "col" },
       h("div", { class: "col-head" }, h("span", { class: "dot", style: { background: STATUS_COLOR[status] } }), name, h("span", { class: "n" }, colData.total)),
-      (status === "todo" || status === "backlog") && quickAdd(status),
+      (status === "todo" || status === "backlog") && can("write", slug) && quickAdd(status),
       body,
       foot && h("div", { class: "col-foot" }, foot));
     let line = null, dropIndex = 0;
@@ -755,7 +781,8 @@ function boardView(info) {
     }
     noMachines.innerHTML = "";
     if (!info.nodes.length) add(noMachines, [h("span", { class: "chip warn" }, "No machines assigned — "), " ", link(`/p/${slug}/settings`, "assign machines")]);
-    if (info.project.dispatch) add(noMachines, [h("button", { class: "btn small", title: "Stop every running agent and move To do / In progress to the backlog", onclick: stopWork }, "⏸ Stop all work")]);
+    if (!can("write", slug)) { if (!info.project.dispatch) add(noMachines, [h("span", { class: "chip warn" }, "⏸ Paused")]); }
+    else if (info.project.dispatch) add(noMachines, [h("button", { class: "btn small", title: "Stop every running agent and move To do / In progress to the backlog", onclick: stopWork }, "⏸ Stop all work")]);
     else add(noMachines, [h("span", { class: "chip warn" }, "⏸ Paused"), " ", h("button", { class: "btn small primary", title: "Move the stopped issues back to To do and dispatch again", onclick: resumeWork }, "▶ Resume")]);
   }
   function stopWork() {
@@ -941,7 +968,7 @@ async function openIssue(slug, number, fromRoute) {
       i.github && i.github.error ? h("div", { class: "hint", style: { color: "var(--bad)", margin: "0 0 12px" } }, "GitHub: " + i.github.error) : null,
       githubPending(i),
       i.open_questions ? h("div", { class: "card pad", style: { borderLeft: "3px solid var(--warn)", marginBottom: "12px" } }, `❓ The agent asked ${i.open_questions > 1 ? i.open_questions + " questions" : "a question"} about this issue. `, link("/questions", "Answer it →")) : null,
-      i.run_id ? h("div", { class: "card pad agent-msg-card" }, h("div", { class: "hint", style: { marginBottom: "6px" } }, `💬 Message ${i.assignee} — injected straight into its running session`), agentMessageBox(i.run_id)) : null,
+      i.run_id ? h("div", { class: "card pad agent-msg-card" }, h("div", { class: "hint", style: { marginBottom: "6px" } }, `💬 Message ${i.assignee} — injected straight into its running session`), agentMessageBox(i.run_id, null, slug)) : null,
       desc,
       (() => {
         const box = h("div");
@@ -966,6 +993,7 @@ async function openIssue(slug, number, fromRoute) {
     ]);
     body.querySelectorAll("[data-f]").forEach(x => { if (x.dataset.f in keep) x.value = keep[x.dataset.f]; });
     if (focused) body.querySelector(`[data-f="${focused}"]`)?.focus();
+    if (!can("write", slug)) { lock(body, "write", slug); headActions.innerHTML = ""; }
   }
   // What people without a role in the GitHub repository wrote: plain text (nothing hidden), agents don't see it until approved.
   function githubPending(i) {
@@ -985,6 +1013,7 @@ async function openIssue(slug, number, fromRoute) {
         x.kind !== "state" ? h("pre", { class: "gh-text" }, x.body || "(empty)") : null)));
   }
   function commentBox() {
+    if (!can("write", slug)) return null;
     const ta = h("textarea", { "data-f": "comment", rows: 3, placeholder: "Comment… (if an agent is working on this issue, it receives your comment live)" });
     const gh = issue.github ? h("input", { type: "checkbox", checked: ghComment, onchange: e => ghComment = e.target.checked }) : null;
     return h("div", null, ta, h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "6px", gap: "12px" } },
@@ -1069,7 +1098,7 @@ function githubIssuesView(info) {
     return h("div", { class: "card pad", style: { marginBottom: "16px" } },
       h("div", { class: "row wrap", style: { gap: "8px", marginBottom: "10px" } }, h("a", { href: `https://github.com/${src.repo}/issues`, target: "_blank", rel: "noopener", style: { fontWeight: 600 } }, src.repo),
         h("span", { class: "hint" }, "mirror of " + src.repo_name), src.visibility === "public" ? h("span", { class: "chip warn" }, "public") : null,
-        h("span", { class: "spacer" }), count, search, bBack, bTodo), rows, more);
+        h("span", { class: "spacer" }), count, search, can("write", info.project.slug) ? [bBack, bTodo] : null), rows, more);
   }
   return { el, load };
 }
@@ -1106,7 +1135,7 @@ function chatView(info) {
       h("span", { class: "hint" }, a.run_id ? ["thinking on ", a.node_name, " · ", link(`/runs/${a.run_id}`, "watch")]
         : a.has_conversation ? `idle · remembers the conversation · ${a.node_name || ""}` : "idle · starts when you message it"),
       h("span", { class: "hint grow" }, " — one conversation for questions, instructions and board housekeeping; doesn't take a machine's agent slot."),
-      a.has_conversation && h("button", { class: "btn small ghost", title: "Forget the conversation; the next message starts fresh", onclick: async () => {
+      a.has_conversation && can("write", slug) && h("button", { class: "btn small ghost", title: "Forget the conversation; the next message starts fresh", onclick: async () => {
         if (!confirm("Start a fresh conversation with the project assistant? It forgets what was said so far (the chat history stays visible here).")) return;
         await api("DELETE", `/api/projects/${slug}/assistant`); loadAssistant();
       } }, "New conversation"),
@@ -1121,7 +1150,7 @@ function chatView(info) {
   };
   ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
   const el = h("div", { class: "chat" }, asst, log,
-    h("div", { class: "composer" },
+    !can("write", slug) ? h("div", { class: "composer hint" }, "Read-only access: you can follow the chat but not write.") : h("div", { class: "composer" },
       h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } }, target,
         h("label", { class: "toggle hint", title: "Just post, don't wake agents" }, silent, "post only")),
       ta, h("button", { class: "btn primary", onclick: send }, "Send")));
@@ -1205,7 +1234,7 @@ function artifactsView(info, params) {
   const prefixIn = h("input", { placeholder: "folder, e.g. builds/ (optional)", style: { maxWidth: "220px" } });
   const descIn = h("input", { placeholder: "description (optional)", style: { maxWidth: "260px" } });
   const prog = h("div", { class: "hint" });
-  const drop = h("div", { class: "card pad drop-zone" },
+  const drop = h("div", { class: "card pad drop-zone", style: can("write", slug) ? {} : { display: "none" } },
     h("div", { class: "row wrap", style: { gap: "8px" } },
       h("button", { class: "btn primary", onclick: () => fileIn.click() }, "⇧ Upload files"), prefixIn, descIn,
       h("span", { class: "hint" }, "or drop files here"), fileIn),
@@ -1235,7 +1264,7 @@ function artifactsView(info, params) {
     const r = await api("GET", `/api/projects/${slug}/artifacts${q ? "?q=" + encodeURIComponent(q) : ""}`);
     usage.textContent = `${r.total} artifact${r.total === 1 ? "" : "s"} · ${fmtBytes(r.total_size)}${r.total > r.items.length ? ` · newest ${r.items.length} shown` : ""}`;
     results.innerHTML = "";
-    results.appendChild(r.items.length ? artifactTable(slug, r.items, async a => { await api("DELETE", artifactURL(slug, a.name)); toast("Deleted"); load(); })
+    results.appendChild(r.items.length ? artifactTable(slug, r.items, !can("write", slug) ? null : async a => { await api("DELETE", artifactURL(slug, a.name)); toast("Deleted"); load(); })
       : h("div", { class: "card empty" }, q ? "No artifacts match." : ["No artifacts yet. Agents upload builds and large files with ", h("code", null, "mgent artifact put"), "; you can upload here too."]));
   }
   add(el, [
@@ -1288,7 +1317,7 @@ function runView(id) {
   const el = h("div", { style: { display: "flex", flexDirection: "column", height: "100%" } }, header,
     h("div", { class: "run-wrap" },
       h("div", { class: "run-main" }, toolbar, logEl,
-        h("div", { class: "composer" }, ta, h("button", { class: "btn primary", onclick: () => send() }, "Send"))),
+        h("div", { class: "composer", "data-write": "1", style: { display: "none" } }, ta, h("button", { class: "btn primary", onclick: () => send() }, "Send"))),
       side));
   let run, lastId = 0, tools = {};
   const stats = { turns: 0, tools: 0, edits: 0, cmds: 0, msgs: 0, errors: 0 };
@@ -1312,15 +1341,17 @@ function runView(id) {
   }
   function renderHeader() {
     header.innerHTML = "";
+    const composer = el.querySelector(".composer[data-write]");
+    if (composer) composer.style.display = can("write", run.project_slug) ? "" : "none";
     add(header, [
       h("h1", null, run.kind === "assistant" ? "Project assistant" : run.kind === "chat" ? "Chat session" : `${run.kind === "review" ? "Review" : "Work"} · #${run.issue_number} ${run.issue_title}`),
       runDot(run),
       h("span", { class: "sub" }, `agent ${run.node_name}/${run.id.slice(0, 6)} · ${run.project_slug}`),
       modelChip(run.model, run.backend),
       h("div", { class: "spacer" }),
-      run.status === "running" && run.issue_number && h("button", { class: "btn small", onclick: () => switchModelModal(run) }, "Switch agent"),
+      run.status === "running" && run.issue_number && can("write", run.project_slug) && h("button", { class: "btn small", onclick: () => switchModelModal(run) }, "Switch agent"),
       run.issue_number ? link(`/p/${run.project_slug}/i/${run.issue_number}`, "Open issue") : link(`/p/${run.project_slug}/chat`, "Project chat"),
-      run.status === "running" && h("button", { class: "btn danger small", onclick: () => api("POST", `/api/runs/${id}/cancel`).then(() => toast("Cancelling…")) }, "Cancel run"),
+      run.status === "running" && can("write", run.project_slug) && h("button", { class: "btn danger small", onclick: () => api("POST", `/api/runs/${id}/cancel`).then(() => toast("Cancelling…")) }, "Cancel run"),
     ]);
   }
   const renderSide = debounce(() => {
@@ -1597,13 +1628,14 @@ function settingsView(info) {
     reposSection(p),
     h("div", { class: "section-title" }, "Machines assigned to this project"),
     h("div", { class: "card pad" }, S.overview.nodes.length ? nodes : h("div", { class: "hint" }, "No machines registered yet. ", link("/machines", "Install a runner."))),
-    h("div", { class: "section-title" }, "Danger zone"),
-    h("div", { class: "card pad row" }, h("div", { class: "grow hint" }, "Deleting moves the repository and LFS objects to the server's trash folder."),
+    can("admin") && h("div", { class: "section-title" }, "Danger zone"),
+    can("admin") && h("div", { class: "card pad row" }, h("div", { class: "grow hint" }, "Deleting moves the repository and LFS objects to the server's trash folder."),
       h("button", { class: "btn danger", onclick: () => {
         const inp = h("input", { placeholder: p.slug });
         modal(`Delete ${p.name}?`, h("div", null, h("p", null, "Type the project slug to confirm:"), inp), close => [h("button", { class: "btn", onclick: close }, "Cancel"),
           h("button", { class: "btn danger solid", onclick: async () => { await api("DELETE", `/api/projects/${p.slug}?confirm=${encodeURIComponent(inp.value)}`); close(); await loadOverview(); go("/"); } }, "Delete")]);
       } }, "Delete project")))]);
+  lock(el, "write", p.slug);
   return { el, onEvent: ev => { if (ev.type === "repos" && ev.project_id === p.id) el.querySelector(".repos-sec")?.reload?.(); } };
 }
 
@@ -1613,7 +1645,8 @@ function reposSection(p) {
     const repos = await api("GET", `/api/projects/${p.slug}/repos`);
     box.innerHTML = "";
     repos.forEach(r => box.appendChild(repoCard(p, r, box.reload)));
-    box.appendChild(addRepoCard(p, box.reload));
+    if (can("write", p.slug)) box.appendChild(addRepoCard(p, box.reload));
+    lock(box, "write", p.slug);
   };
   box.reload();
   return box;
@@ -1791,7 +1824,7 @@ function machinesView() {
     const cmd = setup ? setup.install : "loading…";
     content.innerHTML = "";
     add(content, [
-      h("div", { class: "card pad", style: { marginBottom: "18px" } },
+      can("admin") && h("div", { class: "card pad", style: { marginBottom: "18px" } },
         h("b", null, "Add a machine"),
         h("p", { class: "hint", style: { margin: "4px 0 10px" } }, "Run this on a Linux or macOS computer as the user the agents should run as. Agent CLIs (Claude Code, Codex, …) that are missing are installed for you, and you sign in to them from here. It enrolls the machine with the join token below, then installs the runner as a user service. Then assign the machine to projects below."),
         h("div", { class: "install" }, h("code", null, cmd), h("button", { class: "btn small", onclick: () => copy(cmd) }, "Copy")),
@@ -1827,6 +1860,7 @@ function machinesView() {
       S.overview.nodes.length ? h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fill,minmax(min(420px,100%),1fr))" } }, S.overview.nodes.map(machineCard)) :
         h("div", { class: "card empty" }, "No machines yet."),
     ]);
+    lock(content, "admin");
   }
   function machineCard(n) {
     const hw = n.hardware || {};
@@ -1907,20 +1941,65 @@ function machinesView() {
       h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "10px" } },
         h("button", { class: "btn small danger ghost", onclick: async () => { if (confirm(`Remove ${n.name}? This revokes its token: the runner on that machine stops working until it is enrolled again.`)) { await api("DELETE", `/api/nodes/${n.id}`); loadOverview().then(render); } } }, "Remove")));
   }
-  return { el, load: async () => { await loadOverview(); render(); loadSetup(); loadRunnerSettings(); loadTools(); }, onEvent: debounce(ev => { if (ev.type === "nodes" || ev.type === "projects") loadOverview().then(() => render()); }, 400) };
+  return { el, load: async () => { await loadOverview(); render(); if (can("admin")) loadSetup(); loadRunnerSettings(); loadTools(); }, onEvent: debounce(ev => { if (ev.type === "nodes" || ev.type === "projects") loadOverview().then(() => render()); }, 400) };
 }
 
 // ---------- users & account ----------
+// accessEditor edits rights the way the server stores them for users and
+// tokens alike: a level on every project plus per-project exceptions.
+// levels: the levels offered for "every project"; maxFor(slug): the highest
+// level offered for one project.
+function accessEditor(value, levels, maxFor, onchange) {
+  const v = { role: value.role, projects: { ...(value.projects || {}) } };
+  const el = h("div", { class: "access-ed" });
+  const draw = () => {
+    el.innerHTML = "";
+    const base = h("select", { onchange: e => { v.role = e.target.value; changed(); } },
+      levels.map(l => h("option", { value: l, selected: l === v.role }, ROLE_NAME[l])));
+    const rows = S.overview.projects.map(p => {
+      const cur = v.projects[p.slug] || "";
+      const opts = ["none", "read", "write"].filter(l => LEVEL[l] <= LEVEL[maxFor(p.slug)] || l === cur);
+      return h("tr", null, h("td", null, p.name, h("span", { class: "hint mono" }, " " + p.slug)),
+        h("td", null, h("select", { onchange: e => { if (e.target.value) v.projects[p.slug] = e.target.value; else delete v.projects[p.slug]; changed(); } },
+          h("option", { value: "", selected: !cur }, v.role === "admin" ? "Admin" : `As above (${PROJECT_LEVEL_NAME[v.role] || "no access"})`),
+          v.role === "admin" ? null : opts.map(l => h("option", { value: l, selected: l === cur }, PROJECT_LEVEL_NAME[l])))));
+    });
+    add(el, [
+      h("label", { class: "field" }, h("span", null, "Every project"), base),
+      v.role === "admin" ? h("div", { class: "hint" }, "Admins have every right on every project.") :
+        rows.length ? [h("div", { class: "hint", style: { margin: "8px 0 4px" } }, "Exceptions per project"), h("table", { class: "list access-projects" }, h("tbody", null, rows))] : null]);
+  };
+  const changed = () => { draw(); onchange({ role: v.role, projects: v.role === "admin" ? {} : v.projects }); };
+  draw();
+  return el;
+}
+
+const accessSummary = x => {
+  const ex = Object.entries(x.projects || {});
+  const base = x.role === "admin" ? "Admin" : { none: "no access", read: "read", write: "read & write" }[x.role];
+  return x.role === "admin" || !ex.length ? base : `${base}; ` + ex.map(([slug, l]) => `${slug}: ${{ none: "none", read: "read", write: "write" }[l]}`).join(", ");
+};
+
+function accessModal(title, value, levels, maxFor, save) {
+  let cur = { role: value.role, projects: value.projects || {} };
+  modal(title, h("div", { style: { minWidth: "460px" } }, accessEditor(cur, levels, maxFor, v => cur = v)),
+    close => [h("button", { class: "btn", onclick: close }, "Cancel"),
+      h("button", { class: "btn primary", onclick: async () => { await save(cur); close(); } }, "Save")]);
+}
+
 function accountView() {
   const content = h("div", { class: "content" });
   const el = h("div", { style: { display: "contents" } },
-    h("div", { class: "topbar", style: { paddingBottom: "14px" } }, h("h1", null, "Users & account"), h("span", { class: "sub" }, "Everyone with an account has full access")), content);
+    h("div", { class: "topbar", style: { paddingBottom: "14px" } }, h("h1", null, "Users & account"),
+      h("span", { class: "sub" }, `You are ${S.user.username} · ${accessSummary(S.user)}`)), content);
   const pwInput = ph => h("input", { type: "password", placeholder: ph, autocomplete: "new-password" });
+  const ALL = ["none", "read", "write", "admin"];
   async function render() {
-    const users = await api("GET", "/api/users");
+    const [users, tokens] = await Promise.all([can("admin") ? api("GET", "/api/users") : [], api("GET", "/api/tokens")]);
     const cur = h("input", { type: "password", placeholder: "Current password", autocomplete: "current-password" });
     const np = pwInput("New password (min. 8 characters)"), np2 = pwInput("Repeat new password");
     const nu = h("input", { placeholder: "Username" }), nupw = pwInput("Password (min. 8 characters)");
+    let newRights = { role: "write", projects: {} };
     const host = location.origin;
     content.innerHTML = "";
     add(content, [
@@ -1932,10 +2011,16 @@ function accountView() {
           await api("PATCH", `/api/users/${S.user.id}`, { current: cur.value, password: np.value });
           toast("Password changed — other sessions were logged out"); render();
         } }, "Change password")),
-      h("div", { class: "card pad", style: { marginBottom: "18px", maxWidth: "640px" } },
+      tokensCard(tokens, render),
+      can("admin") && h("div", { class: "card pad", style: { marginBottom: "18px", maxWidth: "820px" } },
         h("b", null, "Users"),
+        h("p", { class: "hint", style: { margin: "4px 0 0" } }, "Each user has a level on every project — no access, read only, read & write — with exceptions for single projects, e.g. read everywhere but write on one project. Admins can do everything, including users, machines and server settings."),
         h("table", { class: "list", style: { margin: "8px 0 14px" } }, h("tbody", null, users.map(u => h("tr", null,
           h("td", null, h("b", null, u.username), u.id === S.user.id ? h("span", { class: "hint" }, " (you)") : null),
+          h("td", null, accessSummary(u), " ", h("button", { class: "btn small ghost", onclick: () => accessModal(`Access of ${u.username}`, u, ALL, () => "write", async v => {
+            await api("PATCH", `/api/users/${u.id}`, v); toast("Saved");
+            if (u.id === S.user.id) location.reload(); else render();
+          }) }, "Change")),
           h("td", { class: "hint" }, "since " + new Date(u.created_at).toLocaleDateString()),
           h("td", { style: { textAlign: "right" } },
             u.id === S.user.id ? null : h("button", { class: "btn small ghost", onclick: async () => {
@@ -1943,19 +2028,72 @@ function accountView() {
               if (pw) { await api("PATCH", `/api/users/${u.id}`, { password: pw }); toast("Password set"); }
             } }, "Set password"),
             u.id === S.user.id ? null : h("button", { class: "btn small danger ghost", onclick: async () => {
-              if (confirm(`Delete user ${u.username}?`)) { await api("DELETE", `/api/users/${u.id}`); render(); }
+              if (confirm(`Delete user ${u.username}? Their access tokens stop working too.`)) { await api("DELETE", `/api/users/${u.id}`); render(); }
             } }, "Delete")))))),
-        h("div", { class: "row", style: { gap: "8px" } }, nu, nupw,
-          h("button", { class: "btn", onclick: async () => { await api("POST", "/api/users", { username: nu.value, password: nupw.value }); toast("User added"); render(); } }, "Add user"))),
-      githubCard(),
+        h("details", { class: "add-user" }, h("summary", null, "Add a user"),
+          h("div", { class: "row", style: { gap: "8px", margin: "10px 0" } }, nu, nupw),
+          accessEditor(newRights, ALL, () => "write", v => newRights = v),
+          h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "10px" } },
+            h("button", { class: "btn primary", onclick: async () => { await api("POST", "/api/users", { username: nu.value, password: nupw.value, ...newRights }); toast("User added"); render(); } }, "Add user")))),
+      can("admin") && githubCard(),
       h("div", { class: "card pad", style: { maxWidth: "640px" } },
         h("b", null, "Git access"),
-        h("p", { class: "hint", style: { margin: "6px 0" } }, "Clone a project's repository with your username and password (git asks for them; a credential helper remembers them):"),
+        h("p", { class: "hint", style: { margin: "6px 0" } }, "Clone a project's repository with your username and password, or with an access token as the password (git asks for them; a credential helper remembers them):"),
         h("div", { class: "install" }, h("code", null, `git clone ${host}/git/<project>.git`)),
-        h("p", { class: "hint", style: { margin: "6px 0 0" } }, "Machines authenticate with their own tokens; you don't need to set anything up for them.")),
+        h("p", { class: "hint", style: { margin: "6px 0 0" } }, "You can clone the projects you can read and push to those you can write to. Machines authenticate with their own tokens; you don't need to set anything up for them.")),
     ]);
   }
   return { el, load: render };
+}
+
+// Access tokens let agents outside mgent (your own Claude Code, Codex, Gemini,
+// scripts) use the board over MCP, the REST API and git. They are limited like
+// users: a level on every project plus exceptions, at most your own.
+function tokensCard(tokens, reload) {
+  const name = h("input", { placeholder: "Name, e.g. laptop-claude (shown as the author)", style: { flex: "1" } });
+  const myMax = l => LEVEL[l] > LEVEL.write ? "write" : l;
+  const baseLevels = ["none", "read", "write"].filter(l => LEVEL[l] <= LEVEL[myMax(S.user.role)]);
+  let rights = { role: baseLevels.includes("write") ? "write" : baseLevels.includes("read") ? "read" : "none", projects: {} };
+  const expires = h("select", { style: { width: "auto" } },
+    [["0", "Never expires"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]].map(([v, n]) => h("option", { value: v }, n)));
+  const mine = tokens.filter(t => t.user_id === S.user.id), others = tokens.filter(t => t.user_id !== S.user.id);
+  const row = t => h("tr", null,
+    h("td", null, h("b", null, t.name), h("span", { class: "hint mono" }, " …" + t.hint), t.user_id !== S.user.id ? h("span", { class: "hint" }, " · " + t.username) : null),
+    h("td", null, h("span", { class: "chip" + (t.scope === "write" || Object.values(t.projects || {}).includes("write") ? " warn" : "") }, accessSummary({ role: t.scope, projects: t.projects }))),
+    h("td", { class: "hint" }, t.last_used_at ? "used " + ago(t.last_used_at) : "never used"),
+    h("td", { class: "hint" }, t.expires_at ? (t.expires_at < Date.now() ? "expired" : "expires " + new Date(t.expires_at).toLocaleDateString()) : ""),
+    h("td", { style: { textAlign: "right" } }, h("button", { class: "btn small danger ghost", onclick: async () => {
+      if (confirm(`Revoke the token ${t.name}? Agents using it lose access at once.`)) { await api("DELETE", `/api/tokens/${t.id}`); reload(); }
+    } }, "Revoke")));
+  return h("div", { class: "card pad", style: { marginBottom: "18px", maxWidth: "820px" } },
+    h("b", null, "Access tokens for agents"),
+    h("p", { class: "hint", style: { margin: "4px 0 8px" } }, "Connect your own agents (Claude Code, Codex, Gemini, scripts) to mgent: they read the board, issues and chat over MCP, and where they may write, create and update issues, comment and post to the chat. A token also works for git and the REST API. It never has more rights than your account has on a project, and it can't manage users or tokens."),
+    mine.length ? h("table", { class: "list", style: { margin: "4px 0 12px" } }, h("tbody", null, mine.map(row))) : null,
+    others.length ? [h("div", { class: "hint", style: { marginTop: "8px" } }, "Other users' tokens"), h("table", { class: "list", style: { margin: "4px 0 12px" } }, h("tbody", null, others.map(row)))] : null,
+    h("details", { class: "add-user", open: !tokens.length }, h("summary", null, "Create a token"),
+      h("div", { class: "row", style: { gap: "8px", margin: "10px 0" } }, name, expires),
+      accessEditor(rights, baseLevels, slug => myMax(levelOf(slug)), v => rights = v),
+      h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "10px" } },
+        h("button", { class: "btn primary", onclick: async () => {
+          const r = await api("POST", "/api/tokens", { name: name.value.trim(), scope: rights.role, projects: rights.projects, expires_days: +expires.value });
+          tokenCreatedModal(r);
+          reload();
+        } }, "Create token"))));
+}
+
+function tokenCreatedModal(r) {
+  const tok = r.token, url = r.mcp_url;
+  const snippet = (label, text) => h("div", { style: { margin: "10px 0 0" } }, h("div", { class: "hint" }, label),
+    h("div", { class: "install" }, h("code", { style: { whiteSpace: "pre-wrap", wordBreak: "break-all" } }, text), h("button", { class: "btn small", onclick: () => copy(text) }, "Copy")));
+  modal(`Token “${r.info.name}” created`, h("div", { style: { maxWidth: "720px" } },
+    h("p", null, h("b", null, "Copy it now — it is shown only once. "), "Access: " + accessSummary({ role: r.info.scope, projects: r.info.projects }) + "."),
+    snippet("Token", tok),
+    snippet("Claude Code", `claude mcp add --transport http -s user mgent ${url} --header "Authorization: Bearer ${tok}"`),
+    snippet("Codex (keeps the token in an environment variable)", `export MGENT_TOKEN=${tok}\ncodex mcp add mgent --url ${url} --bearer-token-env-var MGENT_TOKEN`),
+    snippet("Gemini CLI", `gemini mcp add -s user -t http -H "Authorization: Bearer ${tok}" mgent ${url}`),
+    snippet("Other MCP clients", `URL: ${url}  (streamable HTTP)\nHeader: Authorization: Bearer ${tok}`),
+    snippet("git (any username, the token as the password)", `git clone ${r.server}/git/<project>.git`)),
+    close => [h("button", { class: "btn primary", onclick: close }, "Done")]);
 }
 
 function githubCard() {
@@ -2047,9 +2185,9 @@ function questionsView() {
         q.run_status === "running" && link(`/runs/${q.run_id}`, "watch")),
       h("div", { class: "md q-text", html: md(q.question) }),
       q.context && h("details", null, h("summary", { class: "hint" }, "Context from the agent"), h("div", { class: "md hint", html: md(q.context) })),
-      q.options.length ? h("div", { class: "q-options" }, h("span", { class: "hint", style: { alignSelf: "center" } }, "Answer with:"), q.options.map(o => h("button", { class: "btn small", title: "Send this as the answer", onclick: () => send(o) }, o))) : null,
-      ta,
-      h("div", { class: "row", style: { gap: "8px", marginTop: "6px", justifyContent: "flex-end" } },
+      q.options.length ? h("div", { class: "q-options" }, h("span", { class: "hint", style: { alignSelf: "center" } }, can("write", q.project_slug) ? "Answer with:" : "Options:"), q.options.map(o => h("button", { class: "btn small", title: "Send this as the answer", disabled: !can("write", q.project_slug), onclick: () => send(o) }, o))) : null,
+      can("write", q.project_slug) ? ta : null,
+      can("write", q.project_slug) && h("div", { class: "row", style: { gap: "8px", marginTop: "6px", justifyContent: "flex-end" } },
         h("button", { class: "btn small ghost", title: "Tell the agent to decide itself", onclick: () => send(ta.value.trim(), true) }, "Dismiss — decide yourself"),
         h("button", { class: "btn small primary", onclick: () => ta.value.trim() ? send(ta.value.trim()) : toast("Write an answer first", true) }, "Send answer")));
   }

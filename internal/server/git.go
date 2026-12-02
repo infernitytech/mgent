@@ -193,6 +193,10 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "repository not found", 404)
 		return
 	}
+	if gitWrite(r, sub) && levelFrom(r) < levelWrite {
+		http.Error(w, "read-only access: pushing needs a read-write account or token", 403)
+		return
+	}
 	if strings.HasPrefix(sub, "/info/lfs/") {
 		s.handleLFS(w, r, slug, strings.TrimPrefix(sub, "/info/lfs/"))
 		return

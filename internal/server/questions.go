@@ -261,7 +261,7 @@ func (s *Server) apiQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []*Question{}
 	for rows.Next() {
-		if q, err := scanQuestion(rows); err == nil {
+		if q, err := scanQuestion(rows); err == nil && accessFrom(r).canRead(q.ProjectID) {
 			out = append(out, q)
 		}
 	}

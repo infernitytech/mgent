@@ -91,6 +91,10 @@ func (s *Server) lfsBatch(w http.ResponseWriter, r *http.Request, slug string) {
 		lfsJSON(w, 422, map[string]string{"message": err.Error()})
 		return
 	}
+	if req.Operation != "download" && levelFrom(r) < levelWrite {
+		lfsJSON(w, 403, map[string]string{"message": "read-only access: uploading needs a read-write account or token"})
+		return
+	}
 	href := fmt.Sprintf("%s/git/%s.git/info/lfs/objects/", baseURL(r), slug)
 	// Transfers must carry the same credentials as the batch request.
 	var hdr map[string]string

@@ -122,7 +122,7 @@ func (codexBackend) run(s *session, messages []string) error {
 			"cwd": s.dir, "approvalPolicy": "never", "sandbox": "danger-full-access",
 			"developerInstructions": s.a.SystemPrompt + s.environmentPrompt(),
 			"config": map[string]any{"mcp_servers": map[string]any{"mgent": map[string]any{
-				"command": s.r.self, "args": s.mcpArgs(30 * time.Minute), "env": map[string]string{"MC_TOKEN": s.r.token},
+				"command": s.r.self, "args": s.mcpArgs(30 * time.Minute), "env": map[string]string{"MC_TOKEN": s.r.tok()},
 				"tool_timeout_sec": 1980, "startup_timeout_sec": 60,
 			}}},
 		}

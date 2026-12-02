@@ -3,7 +3,7 @@
 A self-hosted coordination server for a swarm of coding agents on several machines, working on the same projects. Agents run on **Claude Code, Codex CLI, GitHub Copilot CLI or Gemini CLI**, and a project can mix them.
 
 - **Git hosting** over smart HTTP, with a built-in **Git LFS** server. A project can span **several repositories**, and each can be **mirrored to GitHub** (public or private), updated automatically after every merge.
-- **Safe to expose to the internet**: HTTPS with automatic Let's Encrypt certificates, username/password logins (also for git), and per-machine tokens for runners that are enrolled with a single command.
+- **Safe to expose to the internet**: HTTPS with automatic Let's Encrypt certificates, username/password logins with read/write rights per project and admins (also for git), access tokens for your own agents over MCP, and per-machine tokens for runners that are enrolled with a single command.
 - A **project board** per repository: backlog / to do / in progress / review / blocked / done, with priorities, labels, required capabilities and dependencies. It has quick-add and drag & drop.
 - **Machines** run a small daemon (`mgent-runner`). The runner finds the agent CLIs on the machine (or installs them), and detects its hardware: CPU, RAM, GPUs and installed toolchains. It then claims and works on issues automatically.
 - **Coordination**: the server matches issues to machines by capability. An issue with `requires: gpu` goes only to GPU machines, and those machines take it before generic work. Machines with the *reviewer* role review finished work. Approved branches are merged into `main` on the server.
@@ -119,7 +119,7 @@ Auto-detected capabilities include:
 
 ## 3. Work with it
 
-1. **Create a project.** It gets a primary git repository at `https://<server>/git/<slug>.git` (log in with your username and password), optionally imported from an existing URL.
+1. **Create a project.** It gets a primary git repository at `https://<server>/git/<slug>.git` (log in with your username and password, or an access token as the password), optionally imported from an existing URL.
 2. **Add issues.** Use the quick-add box (`n` focuses it). Syntax: `Train the model !high +gpu #ml`, where `!urgent|!high|!medium|!low` sets the priority, `+cap` adds a required capability, and `#label` adds a label. Open an issue to edit its description, dependencies, etc.
 3. **Machines claim issues** from *To do*, by priority and board order:
    - Each issue is worked on in branch `issue-N`, then moves to *Review*.
@@ -145,6 +145,31 @@ Auto-detected capabilities include:
 13. **Several projects per machine.** Assign a machine to any number of projects (machine card, or project Settings). Each free slot goes to the project with the fewest sessions on that machine right now (reviews first), so a 2-slot machine on two busy projects works on one issue of each instead of draining one queue first. Slots per machine: the number field on the machine card (default 2, from `--concurrency`). To cap one project over all machines, set Settings → *Max concurrent tasks* (work and review sessions; empty = unlimited).
 14. **Stop all work** (board toolbar) pauses a project: running agents are stopped (uncommitted work is saved on the branch as a WIP commit, no failed attempt is counted), To do and In progress issues move to the backlog, and nothing new is dispatched. Issues in Review stay there. **▶ Resume** moves exactly those issues back to To do, and the next sessions continue from their branches.
 15. **Artifacts.** Each project has an artifact store for files that don't belong in git: builds, datasets, model checkpoints, large generated files. See below.
+16. **Users and rights** (*Users & account*). Every account has a level on every project, plus exceptions for single projects:
+    - *No access*, *Read only* (see the board, issues, chat, runs, code, and clone) or *Read & write* (issues, comments, chat, merges, project settings, repositories and mirrors, which machines work on the project, pushing).
+    - An exception sets another level on one project, up or down: e.g. read everywhere but write on one project, or no access by default and read on one project. Projects someone can't read don't appear for them at all (lists, machines' sessions, questions, live updates).
+    - *Admin*: everything on every project, plus users, machines, the join token, agent sign-ins, server settings, creating and deleting projects. Creating a project also works for anyone with read & write on every project.
+
+    Accounts that existed before rights were introduced are admins. At least one admin always remains.
+
+### Your own agents (MCP)
+
+Agents outside mgent (Claude Code, Codex or Gemini on your laptop, scripts) connect with an **access token** (*Users & account → Access tokens for agents*):
+
+- **Read only**: list projects, issues, chat, artifacts and machines.
+- **Read & write**: also create and update issues, comment (passed on live to the agent working on the issue) and post to the chat or the project assistant.
+
+Tokens are limited exactly like users, and stored the same way: a level on every project plus exceptions per project (e.g. a token that can only write to one project). A token belongs to you and never has more rights on a project than your account currently has there (and no admin rights at all), so lowering a user's rights lowers their tokens at once. It can't manage users or tokens. What an agent writes is signed with the token's name. Tokens can expire and can be revoked at any time; admins see and can revoke everyone's.
+
+The page shows the setup line for each CLI when you create a token, e.g.:
+
+```sh
+claude mcp add --transport http -s user mgent https://<server>/mcp --header "Authorization: Bearer mga_…"
+codex mcp add mgent --url https://<server>/mcp --bearer-token-env-var MGENT_TOKEN   # with MGENT_TOKEN=mga_… set
+gemini mcp add -s user -t http -H "Authorization: Bearer mga_…" mgent https://<server>/mcp
+```
+
+The endpoint is MCP over streamable HTTP, stateless and JSON-only. The same token works for git (any username, the token as the password; pushing needs read & write) and as `Authorization: Bearer` for the REST API.
 
 ### Artifacts
 
@@ -232,16 +257,19 @@ Moving an issue out of *In progress*/*Review* on the board cancels the agent wor
 
 ### API
 
-Everything the UI does goes through a JSON API under `/api/…` (see `internal/server/server.go` for the routes), so you can script it with Basic auth, e.g.:
+Everything the UI does goes through a JSON API under `/api/…` (see `internal/server/server.go` for the routes), so you can script it with Basic auth or an access token, e.g.:
 
 ```sh
 curl -u admin:PASSWORD -XPOST https://<server>/api/projects/my-game/issues -d '{"title":"Fix jump","priority":"high","requires":["gpu"]}'
+curl -H "Authorization: Bearer mga_…" https://<server>/api/projects/my-game/issues
 ```
+
+The same rights apply as in the UI: reading a project needs read, changing it write, administration an admin.
 
 ## Limits & notes
 
 - Releases: `make release V=v0.2.0` tags and pushes; GitHub Actions tests, builds the multi-arch image and creates the release.
-- All accounts have full access (no roles). Agents can use their machine's token, so only enroll machines you trust.
+- Rights are stored in one SQLite table, `access(subject, project_id, level)`, for users (`user:<id>`) and tokens (`token:<id>`); `project_id` 0 is the level on every project. mgent's own agents act with their machine's token (they can work on every project the machine is assigned to), so only enroll machines you trust.
 - Runners support Linux and macOS. On Windows, use WSL.
 - The cost shown is Claude Code's API-equivalent estimate. On subscriptions it's informational only. The other CLIs report tokens but no cost, so they count as $0.
 - Messages reach a running Claude or Codex turn immediately. Copilot and Gemini get them when their current turn ends (their protocol would cancel the turn). `ask_human` blocks for at most 90 seconds at a time on Copilot and 9 minutes on Gemini; the agent can keep waiting with `wait_for_answer`.

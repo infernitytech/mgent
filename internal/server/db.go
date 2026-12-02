@@ -132,7 +132,7 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	// A single connection serialises writes and makes claim transactions trivially atomic.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + authSchema + repoSchema + questionSchema + agentCallSchema + artifactSchema + assistantSchema + ghSchema); err != nil {
+	if _, err := db.Exec(schema + authSchema + repoSchema + questionSchema + agentCallSchema + accessSchema + tokenSchema + artifactSchema + assistantSchema + ghSchema); err != nil {
 		return nil, err
 	}
 	// Additive migrations for databases created by older versions.
@@ -201,10 +201,11 @@ type Project struct {
 	Dispatch      bool              `json:"dispatch"`
 	CreatedAt     int64             `json:"created_at"`
 	Counts        map[string]int    `json:"counts"`
-	Model         string            `json:"model"`        // agent spec for the project's sessions, see parseAgents ("" = the machine decides)
-	ReviewModel   string            `json:"review_model"` // agent spec for reviews ("" = same as Model)
-	AgentModels   map[string]string `json:"agent_models"` // backend → model when nothing more specific says
-	MaxRuns       int               `json:"max_runs"`     // work + review sessions at a time, over all machines (0 = unlimited)
+	Model         string            `json:"model"`            // agent spec for the project's sessions, see parseAgents ("" = the machine decides)
+	ReviewModel   string            `json:"review_model"`     // agent spec for reviews ("" = same as Model)
+	AgentModels   map[string]string `json:"agent_models"`     // backend → model when nothing more specific says
+	MaxRuns       int               `json:"max_runs"`         // work + review sessions at a time, over all machines (0 = unlimited)
+	Access        string            `json:"access,omitempty"` // the caller's level on it (none | read | write | admin)
 }
 
 const projectCols = `id,slug,name,description,default_branch,review_mode,instructions,dispatch,created_at,model,max_runs,review_model,agent_models`

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -106,51 +107,10 @@ func (s *Server) dispatchTool(c proto.AgentCall) (string, error) {
 		return s.issueByID(*run.IssueID)
 	}
 
+	if text, ok, err := s.readTool(p, c.Tool, args, run.ID, nil); ok {
+		return text, err
+	}
 	switch c.Tool {
-	case "list_issues":
-		q := issueQuery{Status: firstNonEmpty(str("status"), "open"), Q: str("query"), Label: str("label"), Requires: str("requires"), Order: str("order"), Limit: intv("limit"), Offset: intv("offset")}
-		if q.Status == "all" {
-			q.Status = ""
-		}
-		if q.Limit <= 0 || q.Limit > 200 {
-			q.Limit = 60
-		}
-		if q.Order == "" && q.Status == "done" {
-			q.Order = "updated"
-		}
-		issues, total, err := s.queryIssues(p.ID, q)
-		if err != nil {
-			return "", err
-		}
-		var b strings.Builder
-		if total > q.Offset+len(issues) {
-			fmt.Fprintf(&b, "Showing %d–%d of %d matching issues (narrow with status/query/label/requires, or page with offset).\n", q.Offset+1, q.Offset+len(issues), total)
-		}
-		for _, i := range issues {
-			fmt.Fprintf(&b, "#%d [%s] (%s) %s", i.Number, i.Status, priorityNames[clampPrio(i.Priority)], i.Title)
-			if i.Assignee != "" && (i.Status == "in_progress" || i.Status == "review") {
-				fmt.Fprintf(&b, " — %s", i.Assignee)
-			}
-			if len(i.Requires) > 0 {
-				fmt.Fprintf(&b, " requires:%s", strings.Join(i.Requires, ","))
-			}
-			if len(i.DependsOn) > 0 {
-				fmt.Fprintf(&b, " depends_on:%v", i.DependsOn)
-			}
-			b.WriteString("\n")
-		}
-		if b.Len() == 0 {
-			return "No issues match.", nil
-		}
-		return b.String(), nil
-
-	case "get_issue":
-		i, err := s.issueByNumber(p.ID, intv("number"))
-		if err != nil {
-			return "", fmt.Errorf("issue #%d not found", intv("number"))
-		}
-		return fmt.Sprintf("Status: %s | Branch: %s | Assignee: %s\n%s", i.Status, i.Branch, i.Assignee, s.issueContext(i)), nil
-
 	case "create_issue":
 		var in issueInput
 		json.Unmarshal(c.Args, &in)
@@ -239,77 +199,152 @@ func (s *Server) dispatchTool(c proto.AgentCall) (string, error) {
 	case "post_chat":
 		return s.postChatFromAgent(p, run, str("to"), str("message"))
 
-	case "read_chat":
-		limit := intv("limit")
-		if limit <= 0 || limit > 200 {
-			limit = 30
-		}
-		msgs, _ := s.messages(p.ID, limit)
-		var b strings.Builder
-		for _, m := range msgs {
-			to := ""
-			if m.Target != "" && !strings.HasPrefix(m.Target, "reply:") {
-				if n, err := s.node(m.Target); err == nil {
-					to = " → " + n.Name
-				}
-			}
-			fmt.Fprintf(&b, "[%s] %s%s: %s\n", time.UnixMilli(m.CreatedAt).Format("01-02 15:04"), m.Author, to, m.Body)
-		}
-		if b.Len() == 0 {
-			return "The chat is empty.", nil
-		}
-		return b.String(), nil
-
-	case "list_artifacts":
-		issue := ""
-		if n := intv("issue"); n > 0 {
-			issue = strconv.Itoa(n)
-		}
-		list, total, size := s.listArtifacts(p.ID, str("query"), str("prefix"), issue, 100)
-		if total == 0 {
-			return "No matching artifacts. Upload with: mgent artifact put <file-or-dir> [name] -m \"description\"", nil
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "%d artifact(s), %s in total%s:\n", total, humanBytes(size), map[bool]string{true: " (newest 100 shown)", false: ""}[total > len(list)])
-		for _, a := range list {
-			fmt.Fprintf(&b, "- %s  %s  %s by %s", a.Name, humanBytes(a.Size), time.UnixMilli(a.CreatedAt).Format("2006-01-02 15:04"), a.UploadedBy)
-			if a.IssueNumber > 0 {
-				fmt.Fprintf(&b, " (#%d)", a.IssueNumber)
-			}
-			if a.Description != "" {
-				b.WriteString(" — " + a.Description)
-			}
-			b.WriteString("\n")
-		}
-		b.WriteString("Download: mgent artifact get <name> [dest]")
-		return b.String(), nil
-
-	case "list_agents":
-		nodes, _ := s.listNodes()
-		var b strings.Builder
-		for _, n := range nodes {
-			state := "offline"
-			if n.Online {
-				state = "online"
-			}
-			if n.Paused {
-				state += ", paused"
-			}
-			fmt.Fprintf(&b, "%s (%s) — %s; caps: %s; roles: %s; slots %d/%d\n", n.Name, state, hwSummary(n),
-				strings.Join(n.AllCaps(), ","), strings.Join(n.Roles, ","), len(n.Active), n.MaxConc)
-			for _, r := range n.Active {
-				you := ""
-				if r.ID == run.ID {
-					you = " (you)"
-				}
-				fmt.Fprintf(&b, "   • agent %s%s — %s [project %s]\n", agentHandle(n.Name, r.ID), you, r.activity(), r.ProjectSlug)
-			}
-		}
-		b.WriteString("\nMessage an agent with post_chat to=\"<agent>\" (e.g. machine/abc123), all agents of a machine with to=\"<machine>\", or every agent on this project by omitting \"to\".\n")
-		return b.String(), nil
 	}
 	return "", fmt.Errorf("unknown tool %q", c.Tool)
 }
+
+// readTool runs the coordination tools that only read the board; mgent's own
+// agents and outside agents (MCP with an access token) share them. selfRun is
+// the calling run, if any; see, if set, says which projects' agents the caller
+// may see. ok is false for any other tool.
+func (s *Server) readTool(p *Project, tool string, args map[string]json.RawMessage, selfRun string, see func(int64) bool) (text string, ok bool, err error) {
+	str := func(k string) string {
+		var v string
+		json.Unmarshal(args[k], &v)
+		return v
+	}
+	intv := func(k string) int {
+		var v int
+		json.Unmarshal(args[k], &v)
+		return v
+	}
+	text, err = func() (string, error) {
+		switch tool {
+		case "list_issues":
+			q := issueQuery{Status: firstNonEmpty(str("status"), "open"), Q: str("query"), Label: str("label"), Requires: str("requires"), Order: str("order"), Limit: intv("limit"), Offset: intv("offset")}
+			if q.Status == "all" {
+				q.Status = ""
+			}
+			if q.Limit <= 0 || q.Limit > 200 {
+				q.Limit = 60
+			}
+			if q.Order == "" && q.Status == "done" {
+				q.Order = "updated"
+			}
+			issues, total, err := s.queryIssues(p.ID, q)
+			if err != nil {
+				return "", err
+			}
+			var b strings.Builder
+			if total > q.Offset+len(issues) {
+				fmt.Fprintf(&b, "Showing %d–%d of %d matching issues (narrow with status/query/label/requires, or page with offset).\n", q.Offset+1, q.Offset+len(issues), total)
+			}
+			for _, i := range issues {
+				fmt.Fprintf(&b, "#%d [%s] (%s) %s", i.Number, i.Status, priorityNames[clampPrio(i.Priority)], i.Title)
+				if i.Assignee != "" && (i.Status == "in_progress" || i.Status == "review") {
+					fmt.Fprintf(&b, " — %s", i.Assignee)
+				}
+				if len(i.Requires) > 0 {
+					fmt.Fprintf(&b, " requires:%s", strings.Join(i.Requires, ","))
+				}
+				if len(i.DependsOn) > 0 {
+					fmt.Fprintf(&b, " depends_on:%v", i.DependsOn)
+				}
+				b.WriteString("\n")
+			}
+			if b.Len() == 0 {
+				return "No issues match.", nil
+			}
+			return b.String(), nil
+
+		case "get_issue":
+			i, err := s.issueByNumber(p.ID, intv("number"))
+			if err != nil {
+				return "", fmt.Errorf("issue #%d not found", intv("number"))
+			}
+			return fmt.Sprintf("Status: %s | Branch: %s | Assignee: %s\n%s", i.Status, i.Branch, i.Assignee, s.issueContext(i)), nil
+
+		case "read_chat":
+			limit := intv("limit")
+			if limit <= 0 || limit > 200 {
+				limit = 30
+			}
+			msgs, _ := s.messages(p.ID, limit)
+			var b strings.Builder
+			for _, m := range msgs {
+				to := ""
+				if m.Target != "" && !strings.HasPrefix(m.Target, "reply:") {
+					if n, err := s.node(m.Target); err == nil {
+						to = " → " + n.Name
+					}
+				}
+				fmt.Fprintf(&b, "[%s] %s%s: %s\n", time.UnixMilli(m.CreatedAt).Format("01-02 15:04"), m.Author, to, m.Body)
+			}
+			if b.Len() == 0 {
+				return "The chat is empty.", nil
+			}
+			return b.String(), nil
+
+		case "list_artifacts":
+			issue := ""
+			if n := intv("issue"); n > 0 {
+				issue = strconv.Itoa(n)
+			}
+			list, total, size := s.listArtifacts(p.ID, str("query"), str("prefix"), issue, 100)
+			if total == 0 {
+				return "No matching artifacts. Upload with: mgent artifact put <file-or-dir> [name] -m \"description\"", nil
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "%d artifact(s), %s in total%s:\n", total, humanBytes(size), map[bool]string{true: " (newest 100 shown)", false: ""}[total > len(list)])
+			for _, a := range list {
+				fmt.Fprintf(&b, "- %s  %s  %s by %s", a.Name, humanBytes(a.Size), time.UnixMilli(a.CreatedAt).Format("2006-01-02 15:04"), a.UploadedBy)
+				if a.IssueNumber > 0 {
+					fmt.Fprintf(&b, " (#%d)", a.IssueNumber)
+				}
+				if a.Description != "" {
+					b.WriteString(" — " + a.Description)
+				}
+				b.WriteString("\n")
+			}
+			b.WriteString("Download: mgent artifact get <name> [dest]")
+			return b.String(), nil
+
+		case "list_agents":
+			nodes, _ := s.listNodes()
+			var b strings.Builder
+			for _, n := range nodes {
+				state := "offline"
+				if n.Online {
+					state = "online"
+				}
+				if n.Paused {
+					state += ", paused"
+				}
+				fmt.Fprintf(&b, "%s (%s) — %s; caps: %s; roles: %s; slots %d/%d\n", n.Name, state, hwSummary(n),
+					strings.Join(n.AllCaps(), ","), strings.Join(n.Roles, ","), len(n.Active), n.MaxConc)
+				for _, r := range n.Active {
+					if see != nil && !see(r.ProjectID) {
+						continue
+					}
+					you := ""
+					if r.ID == selfRun {
+						you = " (you)"
+					}
+					fmt.Fprintf(&b, "   • agent %s%s — %s [project %s]\n", agentHandle(n.Name, r.ID), you, r.activity(), r.ProjectSlug)
+				}
+			}
+			b.WriteString("\nMessage an agent with post_chat to=\"<agent>\" (e.g. machine/abc123), all agents of a machine with to=\"<machine>\", or every agent on this project by omitting \"to\".\n")
+			return b.String(), nil
+		}
+		return "", errNotRead
+	}()
+	if err == errNotRead {
+		return "", false, nil
+	}
+	return text, true, err
+}
+
+var errNotRead = errors.New("not a read tool")
 
 func (s *Server) messages(pid int64, limit int) ([]Message, error) {
 	rows, err := s.db.Query(`SELECT id,project_id,author,target,body,created_at FROM (SELECT * FROM messages WHERE project_id=? ORDER BY id DESC LIMIT ?) ORDER BY id`, pid, limit)

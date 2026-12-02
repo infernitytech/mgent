@@ -38,7 +38,7 @@ func (claudeBackend) run(s *session, messages []string) error {
 			"type":    "stdio",
 			"command": s.r.self,
 			"args":    s.mcpArgs(30 * time.Minute),
-			"env":     map[string]string{"MC_TOKEN": s.r.token},
+			"env":     map[string]string{"MC_TOKEN": s.r.tok()},
 		},
 	}}
 	mcpPath := filepath.Join(s.r.cfg.WorkDir, "mcp", s.a.RunID+".json")
