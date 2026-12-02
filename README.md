@@ -1,15 +1,15 @@
 # MultiClaude
 
-A self-hosted coordination server for a swarm of **Claude Code** machines working on the same projects.
+A self-hosted coordination server for a swarm of coding agents on several machines, working on the same projects. Agents run on **Claude Code, Codex CLI, GitHub Copilot CLI or Gemini CLI**, and a project can mix them.
 
 - **Git hosting** over smart HTTP, with a built-in **Git LFS** server. A project can span **several repositories**, and each can be **mirrored to GitHub** (public or private), updated automatically after every merge.
 - **Safe to expose to the internet**: HTTPS with automatic Let's Encrypt certificates, username/password logins (also for git), and per-machine tokens for runners that are enrolled with a single command.
 - A **project board** per repository: backlog / to do / in progress / review / blocked / done, with priorities, labels, required capabilities and dependencies. It has quick-add and drag & drop.
-- **Machines** run a small daemon (`multiclaude-runner`). The runner detects the local Claude Code installation (logged into that machine's own subscription) and its hardware: CPU, RAM, GPUs and installed toolchains. It then claims and works on issues automatically.
+- **Machines** run a small daemon (`multiclaude-runner`). The runner finds the agent CLIs on the machine (or installs them), and detects its hardware: CPU, RAM, GPUs and installed toolchains. It then claims and works on issues automatically.
 - **Coordination**: the server matches issues to machines by capability. An issue with `requires: gpu` goes only to GPU machines, and those machines take it before generic work. Machines with the *reviewer* role review finished work. Approved branches are merged into `main` on the server.
 - **Project assistant**: one conversation per project (the default chat recipient) for project-wide questions, free-form instructions and housekeeping like creating issues. It starts on demand, remembers the conversation, and doesn't take a machine's parallel-agent slot. "New conversation" in the chat starts it fresh.
-- **Chat with the swarm**: message all machines on a project or a single one. Messages are injected live into running Claude sessions, or start a chat session on idle machines (with memory across messages). Agents answer back in the chat.
-- **Agents coordinate too**: every Claude session gets an MCP toolset (`create_issue`, `list_issues`, `comment_issue`, `post_chat`, `read_chat`, `list_agents`, `complete_work`, `review_verdict`, …). Agents can split work into new issues for other machines, ask humans questions, and see what others are doing. Inside its own assignment, each session can also fan out to subagents.
+- **Chat with the swarm**: message all machines on a project or a single one. Messages are injected into running sessions, or start a chat session on idle machines (with memory across messages). Agents answer back in the chat.
+- **Agents coordinate too**: every session gets an MCP toolset (`create_issue`, `list_issues`, `comment_issue`, `post_chat`, `read_chat`, `list_agents`, `complete_work`, `review_verdict`, …). Agents can split work into new issues for other machines, ask humans questions, and see what others are doing. Inside its own assignment, each session can also fan out to subagents.
 - **Live run view**: watch any agent's tool calls and output as they happen, send it a message, or cancel it.
 
 ```
@@ -57,7 +57,7 @@ Other hosts work the same way: `docker run -d -p 8090:8090 -v /srv/multiclaude:/
 
 ## 2. Add machines
 
-Do this on every computer that should work for you, as the normal user that is logged into Claude Code. Copy the command from **Machines → Add a machine**, which includes the join token:
+Do this on every computer that should work for you, as the normal user the agents should run as. Copy the command from **Machines → Add a machine**, which includes the join token:
 
 ```sh
 curl -fsSL https://<server>/install.sh | sh -s -- --token mcj_…
@@ -69,14 +69,20 @@ The join token enrolls the machine once. The machine then gets its own token, st
 
 The script installs `~/.local/bin/multiclaude-runner` plus a systemd user service (Linux) or a LaunchAgent (macOS). On Linux, run `sudo loginctl enable-linger $USER` so the service keeps running when you're logged out.
 
-Requirements on each machine: `git`, `git-lfs`, and Claude Code (`claude`), logged in. Run `multiclaude-runner doctor` to see what the runner detects and whether it's enrolled.
+Requirements on each machine: `git` and `git-lfs`. Agent CLIs that are already installed are used; enabled ones that are missing are installed by the runner. Run `multiclaude-runner doctor` to see what the runner detects and whether it's enrolled.
+
+**Agents on a machine.** The machine's card lists Claude, Codex, Copilot and Gemini. Claude is on by default, the others are off until you enable them there.
+
+- *Installing:* an enabled CLI that is not on the machine is downloaded from the vendor's npm package (checked against its sha512, no npm needed) into `~/.multiclaude/tools`. Gemini gets a private Node.js if the machine has none >= 20. The versions are pinned by the server (Machines → *Agent CLI versions*); a CLI that is already installed is used as it is and never changed. Codex, Copilot and Gemini can be pointed at a binary with `MC_CODEX`, `MC_COPILOT`, `MC_GEMINI`.
+- *Signing in:* **Sign in** on the card starts the CLI's own sign-in on the machine. For Claude and Gemini you open a link and paste the code you get; for Codex and Copilot you enter the displayed code on the vendor's page. Credentials are created and kept on the machine; the server neither sees them nor stores codes. (Claude needs a version with `claude auth login`, and no `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`.)
+- *Whose account:* Codex, Copilot and Gemini run with a configuration of their own (`~/.multiclaude/agents`) and without the user's API keys, keyring and `gh` login, so agents use only the account you signed in with from the UI. *Use this machine's own login* allows the user's login instead. Claude always uses the machine's login. This keeps logins from being used by accident; it is not a sandbox, since agents can run any command as that user.
 
 Then open **Machines** in the UI and **assign each machine to projects**. New machines stay idle until you do. You can also override the machine's settings there:
 
 - roles (`worker`, `reviewer`)
 - parallel sessions
 - extra capability tags
-- Claude model
+- which agent it prefers, and with which model
 
 You can pause a machine at any time.
 
@@ -86,10 +92,10 @@ You can pause a machine at any time.
 | `--token` | – | Join token (only needed to enroll) |
 | `--name` | hostname | Display name |
 | `--roles` | `worker,reviewer` | `worker` implements issues, `reviewer` reviews them |
-| `--concurrency` | 2 | Parallel Claude Code sessions (can be overridden in the UI) |
+| `--concurrency` | 2 | Parallel sessions (can be overridden in the UI) |
 | `--caps` | – | Extra capability tags in addition to the auto-detected ones |
 | `--claude` | auto | Path to the `claude` CLI |
-| `--permission-mode` | `bypassPermissions` | Passed to Claude Code. Agents run unattended, so use machines/accounts where that's acceptable. |
+| `--permission-mode` | `bypassPermissions` | Passed to Claude Code (the other CLIs always run without approval prompts). Agents run unattended, so use machines/accounts where that's acceptable. |
 | `--workdir` | `~/.multiclaude` | Runner state (credentials, tools) and, by default, the workspaces (one reusable checkout per parallel slot) |
 
 **Work directory for project checkouts:** set it once for all machines under Machines → *Work directory* (e.g. `/data/multiclaude` or `~/work/multiclaude`; `~` and `$VARS` are expanded on each machine), or per machine on its card. Checkouts go to `<dir>/<project>/slot-N`. It applies to new sessions; an unusable path falls back to `<workdir>/workspaces` and the session log says why.
@@ -125,9 +131,9 @@ Auto-detected capabilities include:
 7. **Talk to one agent.** 💬 on a live board card or agent tile, or the message box in the issue panel, injects a message straight into that agent's session.
 8. **Project instructions** (Settings) are appended to every agent's system prompt. Put build/test commands and conventions there.
 9. **Repositories & mirrors** (Settings) — see below.
-10. **Machines** shows each machine's Claude account and its live load, refreshed every 10 seconds: CPU, RAM, disk space over all local disks, and per-GPU utilisation and VRAM.
-11. **Subagents.** Every agent is told to parallelize independent work with subagents and to pick cheaper models where they suffice: haiku for searching and summarizing, sonnet for routine implementation, the main model for design and integration.
-12. **Models.** Agent tiles, the run view and the issue panel show which model each session runs. Choose the model per project (Settings → *Default model*) or per issue (issue panel → *Model*); the order is issue → project → the machine's model setting → Claude Code's default. **Switch now** on a running issue restarts its agent with another model: uncommitted work is saved to the branch as a WIP commit, no failed attempt is counted, and the new session continues from the branch. Agents can also set `model` when they create issues (e.g. haiku for mechanical work).
+10. **Machines** shows each machine's agents and accounts and its live load, refreshed every 10 seconds: CPU, RAM, disk space over all local disks, and per-GPU utilisation and VRAM.
+11. **Subagents.** Every agent is told to parallelize independent work with subagents and to use cheaper models where they suffice.
+12. **Agents and models.** What a session runs on is set per issue (issue panel → *Agent*), per project (Settings → *Agents*, and *Review agents* to let another one review, e.g. Codex implements and Claude reviews), or per machine (*Preferred agent*), in this order. The value is an agent (`codex`), optionally with a model (`codex:gpt-6.2-sol`), or several in order of preference (`claude:opus, codex`); a plain model name means Claude, and `*` at the end allows any other. A machine only takes issues it has a matching agent for, installed and signed in; the board says so when none has. **Switch now** on a running issue restarts it on another agent or model: uncommitted work is saved to the branch as a WIP commit, no failed attempt is counted, and the new session continues from the branch. Conversations (chat, project assistant) stay on their agent and start fresh if it changes.
 13. **Several projects per machine.** Assign a machine to any number of projects (machine card, or project Settings). Each free slot goes to the project with the fewest sessions on that machine right now (reviews first), so a 2-slot machine on two busy projects works on one issue of each instead of draining one queue first. Slots per machine: the number field on the machine card (default 2, from `--concurrency`). To cap one project over all machines, set Settings → *Max concurrent tasks* (work and review sessions; empty = unlimited).
 14. **Stop all work** (board toolbar) pauses a project: running agents are stopped (uncommitted work is saved on the branch as a WIP commit, no failed attempt is counted), To do and In progress issues move to the backlog, and nothing new is dispatched. Issues in Review stay there. **▶ Resume** moves exactly those issues back to To do, and the next sessions continue from their branches.
 15. **Artifacts.** Each project has an artifact store for files that don't belong in git: builds, datasets, model checkpoints, large generated files. See below.
@@ -191,6 +197,10 @@ Each repository can have mirrors: one-way copies the server pushes to after ever
   - *push only*: default branch + tags, fast-forward only; fails if the mirror has commits the server doesn't.
   - *push all (forced)*: every branch and tag, overwriting the mirror.
 - **Taking over an existing GitHub project**: create the project with *Import existing git repository* = `owner/name` and a token, and leave *Keep it in sync both ways* checked. History, branches, tags and LFS objects are imported, the default branch is taken over, and the GitHub repository stays the public face of the project. Add further repositories (e.g. a private enterprise one) the same way under *Settings → Repositories & mirrors*.
+- **Issues** (the project's *GitHub* tab, shown when it has an enabled GitHub mirror): lists the open issues of every GitHub mirror of the project. Nothing is imported by itself; you read and pick what becomes a task. The token needs *Issues: read & write*. From then on the two are in sync (checked every minute, every 10 minutes without a token):
+  - *GitHub → task*: comments, title/description edits, close (→ Done) and reopen (→ To do). Only what owners, members and collaborators do is applied automatically. Anything by others, including the author of the issue, waits on the task until you approve it; agents can't see it before. A text edited on both sides also waits for your decision. Deleted comments stay on the task.
+  - *Task → GitHub*: Done closes the issue and leaving Done reopens it; your comments if you tick *Also post on GitHub*; and the agent's completion summary once its work is merged, with @mentions and task numbers defused. Everything else (runs, reviews, blocks, internal comments) stays here.
+  - *Unlink* on the task stops the sync; pausing or removing the mirror pauses it.
 - **Visibility** is detected; for **public** mirrors agents are warned that everything they commit becomes public.
 
 Moving an issue out of *In progress*/*Review* on the board cancels the agent working on it.
@@ -206,7 +216,7 @@ Moving an issue out of *In progress*/*Review* on the board cancels the agent wor
 - **Runner** (`cmd/multiclaude-runner`):
   1. Long-polls the server for commands (`assign`, `message`, `cancel`).
   2. For each assignment, prepares a reusable checkout.
-  3. Runs `claude -p --input-format stream-json --output-format stream-json …`, which keeps stdin open so messages can be injected into the live session.
+  3. Runs the agent: `claude -p` (stream-json), `codex app-server`, or `copilot`/`gemini --acp`. Events are translated to one format, so everything else is the same for all of them. See `docs/design/backends.md`.
   4. Streams every event to the server, then pushes the branch.
   5. Registers itself as an MCP server for that session (`multiclaude-runner mcp`), which forwards tool calls to the server.
 - **Prompts** are built on the server (`internal/server/prompts.go`), so changing agent behaviour never requires updating the machines.
@@ -225,4 +235,5 @@ curl -u admin:PASSWORD -XPOST https://<server>/api/projects/my-game/issues -d '{
 - Releases: `make release V=v0.2.0` tags and pushes; GitHub Actions tests, builds the multi-arch image and creates the release.
 - All accounts have full access (no roles). Agents can use their machine's token, so only enroll machines you trust.
 - Runners support Linux and macOS. On Windows, use WSL.
-- The cost shown is Claude Code's API-equivalent estimate. On subscriptions it's informational only.
+- The cost shown is Claude Code's API-equivalent estimate. On subscriptions it's informational only. The other CLIs report tokens but no cost, so they count as $0.
+- Messages reach a running Claude or Codex turn immediately. Copilot and Gemini get them when their current turn ends (their protocol would cancel the turn). `ask_human` blocks for at most 90 seconds at a time on Copilot and 9 minutes on Gemini; the agent can keep waiting with `wait_for_answer`.

@@ -9,7 +9,7 @@ import (
 
 func TestWorkspaceRoot(t *testing.T) {
 	wd := t.TempDir()
-	r := &Runner{cfg: Config{WorkDir: wd}}
+	r := &Runner{tools: newToolbox(), cfg: Config{WorkDir: wd}}
 	def := filepath.Join(wd, "workspaces")
 
 	if got, p := r.workspaceRoot(""); got != def || p != "" {

@@ -24,7 +24,7 @@ func TestAssistantOutsideConcurrency(t *testing.T) {
 	s.db.QueryRow(`SELECT id FROM projects WHERE slug='p'`).Scan(&pid)
 	mustExec(`INSERT INTO nodes(id,name,roles,max_conc,last_seen) VALUES('n1','box','["worker"]',1,?)`, now())
 	mustExec(`INSERT INTO node_projects(node_id,project_id) VALUES('n1',?)`, pid)
-	s.insertRun("r-work", pid, nil, "n1", "work", "", nil) // the only slot is busy
+	s.insertRun("r-work", pid, nil, "n1", "work", &proto.Assignment{}, nil) // the only slot is busy
 	p, _ := s.projectByID(pid)
 
 	s.messageAssistant(p, "human", "what is left to do?")

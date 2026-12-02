@@ -12,7 +12,7 @@ import (
 // grooming the board) that are not issue work. Chat messages addressed to it
 // reach exactly this one session instead of every agent of the project.
 //
-// It is started on demand and resumes the same Claude session every time, so
+// It is started on demand and resumes the same agent session every time, so
 // it remembers the conversation while costing nothing between messages. It
 // does not count toward a machine's parallel-agent limit (runningCount skips
 // it) and never holds GPUs. To runners it is an ordinary "chat" session in a
@@ -44,26 +44,31 @@ func (s *Server) runningAssistant(pid int64) *Run {
 // assistantHost picks the machine for a new assistant turn: the one that
 // holds the conversation if it can take it (so the session can be resumed),
 // otherwise the least busy online, unpaused machine assigned to the project.
-func (s *Server) assistantHost(p *Project) (n *Node, sessionID string, moved bool) {
+func (s *Server) assistantHost(p *Project) (n *Node, agent agentChoice, session string, moved bool) {
 	var prevNode string
-	s.db.QueryRow(`SELECT node_id, session_id FROM assistants WHERE project_id=?`, p.ID).Scan(&prevNode, &sessionID)
+	s.db.QueryRow(`SELECT node_id, session_id FROM assistants WHERE project_id=?`, p.ID).Scan(&prevNode, &session)
+	prev, _ := sessionBackend(session)
 	var best *Node
 	bestLoad := 0
 	for _, m := range s.projectMachines(p.ID) {
 		if !m.Online || m.Paused {
 			continue
 		}
+		c, ok := chooseAgent(m, agentSpec(assistantKind, p, nil), prev)
+		if !ok {
+			continue
+		}
 		if m.ID == prevNode {
-			return m, sessionID, false
+			return m, c, session, prev != "" && c.Backend != prev
 		}
 		if l := s.runningCount(m.ID); best == nil || l < bestLoad {
-			best, bestLoad = m, l
+			best, bestLoad, agent = m, l, c
 		}
 	}
 	if best == nil {
-		return nil, "", false
+		return nil, agent, "", false
 	}
-	return best, "", prevNode != "" && sessionID != ""
+	return best, agent, "", prevNode != "" && session != ""
 }
 
 // messageAssistant delivers a message to the project assistant: injected into
@@ -73,15 +78,15 @@ func (s *Server) messageAssistant(p *Project, author, body string) string {
 		s.injectIntoRun(r, fmt.Sprintf("[Project chat message from %s]\n%s", author, body))
 		return "the project assistant (" + r.NodeName + ") has it"
 	}
-	n, session, moved := s.assistantHost(p)
+	n, agent, session, moved := s.assistantHost(p)
 	if n == nil {
-		return "No machine of this project is online for the assistant — the message stays in the chat; send it again once a machine is online."
+		return "No machine of this project with an agent it may use is online for the assistant — the message stays in the chat; send it again once a machine is online."
 	}
 	runID := newID()
-	a := s.buildAssignment(runID, assistantKind, p, nil, n, assistantPrompt(author, body))
-	a.ResumeSession = session
+	a := s.buildAssignment(runID, assistantKind, p, nil, n, agent, assistantPrompt(author, body))
+	resume(a, session)
 	s.gpuSetup(a, n, nil, false) // sees the free GPUs, reserves none
-	s.insertRun(runID, p.ID, nil, n.ID, assistantKind, a.Prompt, nil)
+	s.insertRun(runID, p.ID, nil, n.ID, assistantKind, a, nil)
 	s.db.Exec(`INSERT INTO assistants(project_id,node_id,session_id) VALUES(?,?,?)
 		ON CONFLICT(project_id) DO UPDATE SET node_id=excluded.node_id, session_id=CASE WHEN assistants.node_id=excluded.node_id THEN assistants.session_id ELSE '' END`,
 		p.ID, n.ID, session)
@@ -90,7 +95,7 @@ func (s *Server) messageAssistant(p *Project, author, body string) string {
 	s.emit(event{Type: "nodes"})
 	note := "the project assistant is on it (" + n.Name + ")"
 	if moved {
-		note += " — its previous machine is unavailable, so it starts a fresh conversation there"
+		note += " — its previous machine or agent is unavailable, so it starts a fresh conversation there"
 	}
 	return note
 }
@@ -100,7 +105,7 @@ func (s *Server) assistantFinished(run *Run, fin proto.RunFinish) {
 	if run.SessionID != "" && fin.Status == "succeeded" {
 		// The row was written when the turn started; after a reset it is gone
 		// and stays gone (the reset wins over a turn that was still running).
-		s.db.Exec(`UPDATE assistants SET session_id=? WHERE project_id=? AND node_id=?`, run.SessionID, run.ProjectID, run.NodeID)
+		s.db.Exec(`UPDATE assistants SET session_id=? WHERE project_id=? AND node_id=?`, sessionRef(run.Backend, run.SessionID), run.ProjectID, run.NodeID)
 	}
 	if fin.Status != "succeeded" && fin.Status != "cancelled" {
 		s.postMessage(run.ProjectID, assistantAuthor(run.NodeName), "reply:"+run.ID, "⚠️ the assistant's turn failed: "+firstNonEmpty(fin.Error, fin.Result))

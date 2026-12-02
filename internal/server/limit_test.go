@@ -43,8 +43,8 @@ func TestProjectMaxRuns(t *testing.T) {
 		nodes = append(nodes, n)
 	}
 	mustExec(`UPDATE projects SET max_runs=2 WHERE slug='p'`)
-	s.insertRun("r-chat", ids["p"], nil, "n1", "chat", "", nil)
-	s.insertRun("r-asst", ids["p"], nil, "n1", assistantKind, "", nil)
+	s.insertRun("r-chat", ids["p"], nil, "n1", "chat", &proto.Assignment{}, nil)
+	s.insertRun("r-asst", ids["p"], nil, "n1", assistantKind, &proto.Assignment{}, nil)
 
 	first := s.claimWork(nodes[0], 1)
 	if len(first) != 1 {

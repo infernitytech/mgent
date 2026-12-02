@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -48,6 +49,7 @@ func (s *Server) node(id string) (*Node, error) {
 	n.Load = loadOf(id)
 	n.UpdatingTo = drainingTo(id)
 	n.SelfUpdate = selfUpdateOf(id)
+	n.ClaudeLogin = canClaudeLogin(id)
 	return n, nil
 }
 
@@ -85,9 +87,12 @@ func (s *Server) runningCount(nodeID string) int {
 	return c
 }
 
-func (s *Server) addComment(issueID int64, author, body string) {
-	s.db.Exec(`INSERT INTO comments(issue_id,author,body,created_at) VALUES(?,?,?,?)`, issueID, author, body, now())
+func (s *Server) addComment(issueID int64, author, body string) (id int64) {
+	if res, err := s.db.Exec(`INSERT INTO comments(issue_id,author,body,created_at) VALUES(?,?,?,?)`, issueID, author, body, now()); err == nil {
+		id, _ = res.LastInsertId()
+	}
 	s.db.Exec(`UPDATE issues SET updated_at=? WHERE id=?`, now(), issueID)
+	return id
 }
 
 func (s *Server) postMessage(pid int64, author, target, body string) Message {
@@ -100,7 +105,10 @@ func (s *Server) postMessage(pid int64, author, target, body string) Message {
 	return m
 }
 
-func (s *Server) issueChanged(pid int64) { s.emit(event{Type: "issues", ProjectID: pid}) }
+func (s *Server) issueChanged(pid int64) {
+	s.emit(event{Type: "issues", ProjectID: pid})
+	s.ghWakeUp() // a task synced with GitHub may have been finished or reopened
+}
 
 // ---- runner protocol -----------------------------------------------------------
 
@@ -156,10 +164,16 @@ func (s *Server) runnerRegister(w http.ResponseWriter, r *http.Request) {
 	for _, id := range stale {
 		s.finishRun(id, proto.RunFinish{Status: "lost", Error: "runner restarted"})
 	}
+	s.storeBackends(req.NodeID, req.Backends)
 	s.drain(req.NodeID)
+	s.abortLogin(req.NodeID, "the runner restarted — try again")
 	s.emit(event{Type: "nodes"})
 	s.logf("node registered: %s (%s) caps=%v roles=%v", req.Name, req.NodeID, req.Capabilities, req.Roles)
-	writeJSON(w, proto.RegisterResponse{NodeID: req.NodeID, NodeToken: newTok, ServerVersion: proto.Version})
+	resp := proto.RegisterResponse{NodeID: req.NodeID, NodeToken: newTok, ServerVersion: proto.Version}
+	if n, err := s.node(req.NodeID); err == nil {
+		resp.Backends = s.backendConfig(n)
+	}
+	writeJSON(w, resp)
 }
 
 func (s *Server) runnerPoll(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +184,7 @@ func (s *Server) runnerPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	req.NodeID = nodeFrom(r) // a machine can only poll for itself
 	setSelfUpdate(req.NodeID, req)
+	setCanClaudeLogin(req.NodeID, req.ClaudeLogin)
 	// A runner on another version that updates itself gets no new work: it
 	// finishes its sessions, then restarts as the server's version.
 	if req.Draining == "" && req.AutoUpdate && req.Version != "" && req.Version != proto.Version && proto.Version != "dev" {
@@ -220,6 +235,7 @@ func (s *Server) runnerPoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	gen := s.pollStarted(n.ID)
+	told := s.backendConfig(n)
 
 	s.mu.Lock()
 	ch := s.notify[n.ID]
@@ -244,13 +260,14 @@ func (s *Server) runnerPoll(w http.ResponseWriter, r *http.Request) {
 				cmds = append(cmds, s.claimWork(n, free)...)
 			}
 		}
-		if len(cmds) > 0 {
+		cfg := s.backendConfig(n)
+		if len(cmds) > 0 || !reflect.DeepEqual(cfg, told) {
 			if r.Context().Err() != nil || !s.currentPoll(n.ID, gen) {
 				s.requeue(n.ID, cmds) // the next poll delivers them
 				return
 			}
 			s.touch(req.NodeID)
-			writeJSON(w, proto.PollResponse{Commands: cmds, ServerVersion: proto.Version})
+			writeJSON(w, proto.PollResponse{Commands: nzc(cmds), ServerVersion: proto.Version, Backends: cfg})
 			return
 		}
 		s.mu.Lock()
@@ -261,7 +278,7 @@ func (s *Server) runnerPoll(w http.ResponseWriter, r *http.Request) {
 		case <-wc:
 		case <-deadline.C:
 			s.touch(req.NodeID)
-			writeJSON(w, proto.PollResponse{Commands: []proto.Command{}, ServerVersion: proto.Version})
+			writeJSON(w, proto.PollResponse{Commands: []proto.Command{}, ServerVersion: proto.Version, Backends: cfg})
 			return
 		case <-r.Context().Done():
 			return
@@ -434,11 +451,11 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 		}
 		switch i.Status {
 		case "todo":
-			if n.HasRole("worker") && s.depsDone(i) {
+			if _, ok := chooseAgent(n, agentSpec("work", p, i), ""); ok && n.HasRole("worker") && s.depsDone(i) {
 				cands = append(cands, candidate{i, p, false})
 			}
 		case "review":
-			if n.HasRole("reviewer") && p.ReviewMode == "agent" {
+			if _, ok := chooseAgent(n, agentSpec("review", p, i), ""); ok && n.HasRole("reviewer") && p.ReviewMode == "agent" {
 				cands = append(cands, candidate{i, p, true})
 			}
 		}
@@ -526,9 +543,10 @@ func (s *Server) claimWork(n *Node, slots int) []proto.Command {
 			continue
 		}
 		c.issue.Branch = branch
-		a := s.buildAssignment(runID, kind, c.project, c.issue, n, "")
+		agent, _ := chooseAgent(n, agentSpec(kind, c.project, c.issue), "")
+		a := s.buildAssignment(runID, kind, c.project, c.issue, n, agent, "")
 		s.gpuSetup(a, n, gpus, need.count > 0)
-		s.insertRun(runID, c.project.ID, &c.issue.ID, n.ID, kind, a.Prompt, gpus)
+		s.insertRun(runID, c.project.ID, &c.issue.ID, n.ID, kind, a, gpus)
 		for _, g := range gpus {
 			leased[g] = runID
 		}
@@ -564,20 +582,28 @@ func (s *Server) depsDone(i *Issue) bool {
 	return true
 }
 
-func (s *Server) insertRun(id string, pid int64, issueID *int64, nodeID, kind, prompt string, gpus []int) {
-	s.db.Exec(`INSERT INTO runs(id,project_id,issue_id,node_id,kind,status,prompt,started_at,gpus) VALUES(?,?,?,?,?,'running',?,?,?)`,
-		id, pid, issueID, nodeID, kind, prompt, now(), jsonStr(append([]int{}, gpus...)))
+func (s *Server) insertRun(id string, pid int64, issueID *int64, nodeID, kind string, a *proto.Assignment, gpus []int) {
+	s.db.Exec(`INSERT INTO runs(id,project_id,issue_id,node_id,kind,status,prompt,started_at,gpus,backend) VALUES(?,?,?,?,?,'running',?,?,?,?)`,
+		id, pid, issueID, nodeID, kind, a.Prompt, now(), jsonStr(append([]int{}, gpus...)), a.Backend)
 	s.emit(event{Type: "runs", ProjectID: pid})
 }
 
 // startChatRun starts a conversational run on a node, resuming its previous
 // chat session for that project so the conversation has memory.
+// It returns "" if the machine has no agent for it.
 func (s *Server) startChatRun(p *Project, n *Node, author, text string) string {
+	var ref string
+	s.db.QueryRow(`SELECT session_id FROM chat_sessions WHERE node_id=? AND project_id=?`, n.ID, p.ID).Scan(&ref)
+	prev, _ := sessionBackend(ref)
+	agent, ok := chooseAgent(n, agentSpec("chat", p, nil), prev)
+	if !ok {
+		return ""
+	}
 	runID := newID()
-	a := s.buildAssignment(runID, "chat", p, nil, n, chatPrompt(author, text))
+	a := s.buildAssignment(runID, "chat", p, nil, n, agent, chatPrompt(author, text))
+	resume(a, ref)
 	s.gpuSetup(a, n, nil, false)
-	s.db.QueryRow(`SELECT session_id FROM chat_sessions WHERE node_id=? AND project_id=?`, n.ID, p.ID).Scan(&a.ResumeSession)
-	s.insertRun(runID, p.ID, nil, n.ID, "chat", a.Prompt, nil)
+	s.insertRun(runID, p.ID, nil, n.ID, "chat", a, nil)
 	s.expectReply(runID)
 	s.enqueue(n.ID, proto.Command{Type: "assign", Assignment: a})
 	s.emit(event{Type: "nodes"})
@@ -611,8 +637,11 @@ func (s *Server) deliverChat(p *Project, targets []*Node, author, body string) s
 			}
 			notes = append(notes, fmt.Sprintf("%s: injected into %d running session(s)", n.Name, len(runs)))
 		} else if s.runningCount(n.ID) < n.MaxConc && !drainHoldsWork(n.ID) {
-			s.startChatRun(p, n, author, body)
-			notes = append(notes, n.Name+": started a chat session")
+			if s.startChatRun(p, n, author, body) != "" {
+				notes = append(notes, n.Name+": started a chat session")
+			} else {
+				notes = append(notes, n.Name+": has no agent this project may use (Machines page)")
+			}
 		} else {
 			notes = append(notes, n.Name+": busy with other projects (message is readable via read_chat)")
 		}
@@ -657,7 +686,7 @@ func (s *Server) finishRun(id string, fin proto.RunFinish) {
 	if run.Kind == "chat" {
 		if run.SessionID != "" && fin.Status == "succeeded" {
 			s.db.Exec(`INSERT INTO chat_sessions(node_id,project_id,session_id) VALUES(?,?,?)
-				ON CONFLICT(node_id,project_id) DO UPDATE SET session_id=excluded.session_id`, run.NodeID, run.ProjectID, run.SessionID)
+				ON CONFLICT(node_id,project_id) DO UPDATE SET session_id=excluded.session_id`, run.NodeID, run.ProjectID, sessionRef(run.Backend, run.SessionID))
 		}
 		if fin.Status != "succeeded" && fin.Status != "cancelled" {
 			s.postMessage(p.ID, run.NodeName, "reply:"+id, "⚠️ chat session failed: "+firstNonEmpty(fin.Error, fin.Result))
@@ -783,6 +812,7 @@ func (s *Server) mergeIssue(p *Project, issue *Issue, by string) error {
 		}
 	}
 	s.addComment(issue.ID, "multiclaude", fmt.Sprintf("✅ Merged `%s` %s — approved by %s.", branch, what, by))
+	s.ghWorkMerged(issue.ID)
 	s.workAvailable() // dependants may be unblocked
 	return nil
 }

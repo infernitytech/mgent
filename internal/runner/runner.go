@@ -1,4 +1,4 @@
-// Package runner implements the per-machine daemon that drives Claude Code.
+// Package runner implements the per-machine daemon that drives the agent CLIs.
 package runner
 
 import (
@@ -51,6 +51,9 @@ type Runner struct {
 	sessions  map[string]*session
 	finishing map[string]bool // ended runs whose finish report has not reached the server yet
 	wsInUse   map[string]bool
+	tools     *toolbox
+	refreshMu sync.Mutex
+	login     *claudeLogin // sign-in driven from the web UI, if one is running
 
 	updateTried   map[string]time.Time // server versions a self-update was attempted for
 	pendingUpdate string               // newer server version: take no new work, update when idle
@@ -90,10 +93,6 @@ func New(cfg Config) (*Runner, error) {
 	if err := os.MkdirAll(cfg.WorkDir, 0o755); err != nil {
 		return nil, err
 	}
-	cfg.ClaudePath = FindClaude(cfg.ClaudePath)
-	if cfg.ClaudePath == "" {
-		return nil, errors.New("could not find the `claude` CLI; install Claude Code or pass --claude /path/to/claude")
-	}
 	if cfg.Concurrency <= 0 {
 		cfg.Concurrency = 2
 	}
@@ -104,7 +103,7 @@ func New(cfg Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Runner{cfg: cfg, self: self, http: &http.Client{Timeout: 60 * time.Second},
+	r := &Runner{cfg: cfg, self: self, tools: newToolbox(), http: &http.Client{Timeout: 60 * time.Second},
 		sessions: map[string]*session{}, finishing: map[string]bool{}, wsInUse: map[string]bool{}, updateTried: map[string]time.Time{}}
 	if b, err := os.ReadFile(filepath.Join(cfg.WorkDir, "node-id")); err == nil {
 		r.nodeID = strings.TrimSpace(string(b)) // pre-auth versions
@@ -177,6 +176,8 @@ func (e *httpError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.code, e
 
 func (r *Runner) RegisterRequest() proto.RegisterRequest {
 	hw := DetectHardware(r.cfg.WorkDir)
+	r.refreshTools(false)
+	claude := r.toolInfo("claude")
 	name := r.cfg.Name
 	if name == "" {
 		name = hw.Hostname
@@ -188,11 +189,12 @@ func (r *Runner) RegisterRequest() proto.RegisterRequest {
 		Capabilities:   Capabilities(hw, r.cfg.ExtraCaps),
 		Roles:          r.cfg.Roles,
 		MaxConcurrency: r.cfg.Concurrency,
-		ClaudePath:     r.cfg.ClaudePath,
-		ClaudeVersion:  cmdOut(r.cfg.ClaudePath, "--version"),
+		ClaudePath:     claude.Path,
+		ClaudeVersion:  claude.Version,
 		ClaudeAuth:     ClaudeAuth(),
 		ClaudeAccount:  ClaudeAccount(),
 		RunnerVersion:  proto.Version,
+		Backends:       r.backendInfos(),
 	}
 }
 
@@ -227,6 +229,7 @@ func (r *Runner) register() error {
 		return err
 	}
 	r.nodeID = resp.NodeID
+	r.applyBackends(resp.Backends)
 	defer r.maybeSelfUpdate(resp.ServerVersion)
 	if resp.NodeToken != "" {
 		r.token = resp.NodeToken
@@ -245,6 +248,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	backoff := time.Second
 	ensureOOMPolicy()
 	go r.loadLoop(ctx)
+	go r.toolLoop(ctx)
 	for {
 		if err := r.register(); err != nil {
 			log.Printf("register failed: %v (retrying in %s)", err, backoff)
@@ -281,8 +285,8 @@ func (r *Runner) pollLoop(ctx context.Context) error {
 		}
 		r.mu.Unlock()
 		var resp proto.PollResponse
-		err := r.postCtx(ctx, "/api/runner/poll", proto.PollRequest{NodeID: r.nodeID, FreeSlots: r.cfg.Concurrency - len(active), ActiveRuns: active, Draining: r.pendingUpdate,
-			Version: proto.Version, AutoUpdate: r.canSelfUpdate(), SelfUpdate: ptr(r.followsUpdates())}, &resp)
+		err := r.postCtx(ctx, "/api/runner/poll", proto.PollRequest{NodeID: r.nodeID, FreeSlots: r.freeSlots(len(active)), ActiveRuns: active, Draining: r.pendingUpdate,
+			Version: proto.Version, AutoUpdate: r.canSelfUpdate(), SelfUpdate: ptr(r.followsUpdates()), ClaudeLogin: true}, &resp)
 		if err != nil {
 			var he *httpError
 			if errors.As(err, &he) && (he.code == 404 || he.code == 401) {
@@ -306,12 +310,23 @@ func (r *Runner) pollLoop(ctx context.Context) error {
 			log.Printf("reconnected to the server after %d failed polls", fails)
 		}
 		fails = 0
+		r.applyBackends(resp.Backends)
 		for _, c := range resp.Commands {
 			r.handle(c)
 		}
 		r.maybeSelfUpdate(resp.ServerVersion)
 	}
 	return nil
+}
+
+// freeSlots: a server that only knows Claude gets no slots without Claude.
+func (r *Runner) freeSlots(active int) int {
+	r.tools.mu.Lock()
+	defer r.tools.mu.Unlock()
+	if r.tools.cfg == nil && r.tools.info["claude"].Path == "" {
+		return 0
+	}
+	return r.cfg.Concurrency - active
 }
 
 func (r *Runner) handle(c proto.Command) {
@@ -349,6 +364,16 @@ func (r *Runner) handle(c proto.Command) {
 		if s != nil {
 			s.cancel()
 		}
+	case "claude_login":
+		r.startLogin(c.LoginID, c.Backend)
+	case "claude_login_code":
+		if l := r.currentLogin(c.LoginID); l != nil {
+			l.submit(c.Message)
+		}
+	case "claude_login_cancel":
+		if l := r.currentLogin(c.LoginID); l != nil {
+			l.cancel()
+		}
 	}
 }
 
@@ -376,6 +401,13 @@ func (r *Runner) reportFinish(runID string, fin proto.RunFinish) {
 func (r *Runner) shutdown() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.login != nil {
+		r.login.cancel()
+		select { // the process does not notice that we are gone
+		case <-r.login.ended:
+		case <-time.After(3 * time.Second):
+		}
+	}
 	for _, s := range r.sessions {
 		s.cancel()
 	}

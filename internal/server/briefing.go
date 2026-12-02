@@ -201,7 +201,7 @@ func (s *Server) briefing(p *Project) string {
 			fmt.Fprintf(&b, "- %s has no commits yet besides the initial one — you may be laying the foundation.\n", label)
 		}
 	}
-	b.WriteString(`- Shared memory: read CLAUDE.md and README.md in the repo first if they exist; they hold the project's conventions, architecture and build/test commands. When you establish something future agents must know (layout, conventions, how to build/test/run), add it to CLAUDE.md as part of your change — concise and factual. Look at recently completed issues (get_issue) for decisions that were already made.
+	b.WriteString(`- Shared memory: read CLAUDE.md, AGENTS.md and README.md in the repo first if they exist; they hold the project's conventions, architecture and build/test commands. When you establish something future agents must know (layout, conventions, how to build/test/run), add it to CLAUDE.md as part of your change — concise and factual. Look at recently completed issues (get_issue) for decisions that were already made.
 `)
 	return b.String()
 }
@@ -285,6 +285,22 @@ func (s *Server) waitReason(p *Project, i *Issue, machines []*Node, running map[
 		}
 		return strings.Join(out, ", ")
 	}
+	kind := "work"
+	if role == "reviewer" {
+		kind = "review"
+	}
+	spec := agentSpec(kind, p, i)
+	var withAgent []*Node
+	for _, n := range capable {
+		if _, ok := chooseAgent(n, spec, ""); ok {
+			withAgent = append(withAgent, n)
+		}
+	}
+	if len(withAgent) == 0 {
+		what := firstNonEmpty(specText(spec), "any agent")
+		return fmt.Sprintf("no machine that can take it has %s installed, enabled and signed in (%s)", what, names(capable))
+	}
+	capable = withAgent
 	for _, n := range capable {
 		if n.Online {
 			online = append(online, n)

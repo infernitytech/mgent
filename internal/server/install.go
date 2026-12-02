@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$(id -u)" = "0" ]; then
-  echo "Please run as the normal user that is logged into Claude Code (not root)." >&2
+  echo "Please run as a normal user, the one the agents should run as (not root)." >&2
   exit 1
 fi
 

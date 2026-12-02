@@ -574,6 +574,8 @@ func redactURL(u string) string {
 
 // ---- GitHub API --------------------------------------------------------------------
 
+var gitHubBase = "https://api.github.com" // (replaced by tests)
+
 var ghHTTP = &http.Client{Timeout: 20 * time.Second}
 
 func ghOwnerRepo(u string) (string, string, bool) {
@@ -590,7 +592,7 @@ func gitHubAPI(ctx context.Context, method, path, tok string, in, out any) (int,
 		b, _ := json.Marshal(in)
 		body = strings.NewReader(string(b))
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://api.github.com"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, gitHubBase+path, body)
 	if err != nil {
 		return 0, err
 	}
@@ -604,14 +606,19 @@ func gitHubAPI(ctx context.Context, method, path, tok string, in, out any) (int,
 		return 0, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20)) // (a page of 100 issues can be several MB)
+	if err != nil {
+		return 0, err
+	}
 	if resp.StatusCode >= 300 {
 		var e struct{ Message string }
 		json.Unmarshal(b, &e)
 		return resp.StatusCode, fmt.Errorf("GitHub API %s %s: HTTP %d %s", method, path, resp.StatusCode, e.Message)
 	}
 	if out != nil {
-		json.Unmarshal(b, out)
+		if err := json.Unmarshal(b, out); err != nil {
+			return 0, fmt.Errorf("GitHub API %s %s: %v", method, path, err)
+		}
 	}
 	return resp.StatusCode, nil
 }

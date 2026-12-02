@@ -75,6 +75,8 @@ type RegisterRequest struct {
 	// ClaudeAccount is the account Claude Code is logged in with (e.g. "Jane <jane@example.com> · Max").
 	ClaudeAccount string `json:"claude_account,omitempty"`
 	RunnerVersion string `json:"runner_version"`
+	// Backends are the agent CLIs this runner can drive (nil: a runner that only knows Claude Code).
+	Backends []BackendInfo `json:"backends,omitempty"`
 	// JoinToken enrolls a new machine; afterwards it authenticates with its node token.
 	JoinToken string `json:"join_token,omitempty"`
 }
@@ -85,6 +87,42 @@ type RegisterResponse struct {
 	NodeToken string `json:"node_token,omitempty"`
 	// ServerVersion lets runners update themselves to the matching version.
 	ServerVersion string `json:"server_version,omitempty"`
+	// Backends: see PollResponse.
+	Backends map[string]BackendConfig `json:"backends,omitempty"`
+}
+
+// The agent CLIs a session can run on, in order of preference.
+var BackendIDs = []string{"claude", "codex", "copilot", "gemini"}
+
+// What a runner knows about the login of a backend.
+const (
+	AuthOK      = "ok"
+	AuthNone    = "none"
+	AuthUnknown = "unknown" // there may be one; a session will tell
+)
+
+// BackendInfo is the state of one agent CLI on a machine.
+type BackendInfo struct {
+	ID          string `json:"id"`
+	Path        string `json:"path,omitempty"` // empty: not installed
+	Version     string `json:"version,omitempty"`
+	Provisioned bool   `json:"provisioned,omitempty"` // installed by the runner, not found on the machine
+	Installing  bool   `json:"installing,omitempty"`
+	Auth        string `json:"auth"` // AuthOK …
+	AuthText    string `json:"auth_text,omitempty"`
+	Account     string `json:"account,omitempty"`
+	Error       string `json:"error,omitempty"` // why it could not be installed
+}
+
+// BackendConfig is what the humans decided for one agent CLI on a machine.
+type BackendConfig struct {
+	Enabled bool `json:"enabled"`
+	// Existing: agents may use a login that already exists on the machine.
+	// Otherwise the CLI gets a configuration of its own and only logins made
+	// through the web UI count. (Claude Code always uses the machine's.)
+	Existing bool `json:"existing"`
+	// Version to install if the CLI is not on the machine ("" = don't install).
+	Version string `json:"version,omitempty"`
 }
 
 type PollRequest struct {
@@ -102,19 +140,49 @@ type PollRequest struct {
 	// AutoUpdate, also true while it temporarily works on despite an update).
 	// Shown in the UI; nil from runners that predate it.
 	SelfUpdate *bool `json:"self_update,omitempty"`
+	// ClaudeLogin: the runner can drive `claude auth login` for the web UI.
+	ClaudeLogin bool `json:"claude_login,omitempty"`
 }
 
 // Command is something the server asks a runner to do.
 type Command struct {
-	Type       string      `json:"type"` // assign | message | cancel
+	Type       string      `json:"type"` // assign | message | cancel | claude_login | claude_login_code | claude_login_cancel
 	Assignment *Assignment `json:"assignment,omitempty"`
 	RunID      string      `json:"run_id,omitempty"`
 	Message    string      `json:"message,omitempty"`
+	LoginID    string      `json:"login_id,omitempty"` // claude_login* (for any backend; the names predate the others)
+	Backend    string      `json:"backend,omitempty"`  // claude_login ("" = claude)
+}
+
+// States of a Claude Code sign-in driven from the web UI.
+const (
+	LoginStarting  = "starting"  // the machine was asked to start `claude auth login`
+	LoginWaiting   = "waiting"   // URL is known; waiting for the human's code
+	LoginVerifying = "verifying" // the code was handed over
+	LoginDone      = "done"
+	LoginFailed    = "failed"
+	LoginCancelled = "cancelled"
+)
+
+// LoginUpdate is what a runner reports about a sign-in. It never contains
+// credentials: those stay in the machine's Claude Code.
+type LoginUpdate struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	URL    string `json:"url,omitempty"`
+	// UserCode: the human enters this code at URL (no code is pasted back then).
+	UserCode string `json:"user_code,omitempty"`
+	Error    string `json:"error,omitempty"` // failed: the reason; waiting: why the last code was not usable
+	// Set when done: how Claude Code is authenticated now.
+	ClaudeAuth    string `json:"claude_auth,omitempty"`
+	ClaudeAccount string `json:"claude_account,omitempty"`
 }
 
 type PollResponse struct {
 	Commands      []Command `json:"commands"`
 	ServerVersion string    `json:"server_version,omitempty"`
+	// Backends is the machine's configuration per backend (nil from older servers: Claude only).
+	Backends map[string]BackendConfig `json:"backends,omitempty"`
 }
 
 // Assignment fully describes one Claude Code run. Prompts are built by the
@@ -130,6 +198,7 @@ type Assignment struct {
 	SystemPrompt  string `json:"system_prompt"`
 	ResumeSession string `json:"resume_session,omitempty"`
 	Model         string `json:"model,omitempty"`
+	Backend       string `json:"backend,omitempty"` // agent CLI to run on ("" = claude)
 	// Repos lists every repository of the project (multi-repo projects).
 	// Older servers leave it empty: then RepoURL/BaseBranch describe the only repo.
 	Repos []RepoSpec `json:"repos,omitempty"`
@@ -231,7 +300,7 @@ var Tools = []Tool{
 			"requires":   strs,
 			"depends_on": nums,
 			"status":     desc(str, "todo (default, immediately claimable) or backlog"),
-			"model":      desc(str, "Optional Claude model for this issue's sessions (e.g. haiku or sonnet for simple, mechanical work; opus for hard design/debugging). Omit to use the project default."),
+			"model":      desc(str, "Optional agent and model for this issue's sessions: an agent (claude, codex, copilot, gemini), optionally with a model (claude:opus), or several in order of preference (claude:sonnet, codex); a plain model name means Claude. Only choose one when the issue needs it (an agent no machine has leaves the issue waiting). Omit to use the project default."),
 		}, "title")},
 	{"update_issue", "Update fields of an issue (title, body, priority, labels, requires, depends_on, status). Agents may only change the status of issues nobody is working on, and only between backlog, todo and blocked (e.g. promote backlog → todo).",
 		obj(map[string]any{"number": num, "title": str, "body": str, "priority": str, "labels": strs, "requires": strs, "depends_on": nums, "status": str, "model": str}, "number")},

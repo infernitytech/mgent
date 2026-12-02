@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,8 @@ import (
 )
 
 // ServeMCP runs a stdio MCP server that forwards the coordination tools to the
-// MultiClaude server. Claude Code launches it via --mcp-config.
-func ServeMCP(server, runID string, in io.Reader, out io.Writer) error {
+// MultiClaude server. The agent CLIs launch it.
+func ServeMCP(server, runID string, maxWait int, in io.Reader, out io.Writer) error {
 	server = strings.TrimRight(server, "/")
 	// Long timeout: ask_human may wait for a human answer (the server caps one
 	// call at X-MC-Max-Wait seconds).
@@ -80,7 +81,7 @@ func ServeMCP(server, runID string, in io.Reader, out io.Writer) error {
 			wg.Add(1)
 			go func(id json.RawMessage) {
 				defer wg.Done()
-				res := callServer(client, server, b)
+				res := callServer(client, server, b, maxWait)
 				reply(id, map[string]any{
 					"content": []map[string]string{{"type": "text", "text": res.Text}},
 					"isError": res.IsError,
@@ -100,13 +101,13 @@ func ServeMCP(server, runID string, in io.Reader, out io.Writer) error {
 // update) it retries for up to 15 minutes instead of failing the agent's tool
 // call; the call id lets the server recognise a retry of a call it already
 // carried out, so nothing happens twice.
-func callServer(client *http.Client, server string, body []byte) proto.AgentResult {
+func callServer(client *http.Client, server string, body []byte, maxWait int) proto.AgentResult {
 	callID := newCallID()
 	wait, deadline := 2*time.Second, time.Now().Add(15*time.Minute)
 	for {
 		hreq, _ := http.NewRequest("POST", server+"/api/agent/call", bytes.NewReader(body))
 		hreq.Header.Set("Content-Type", "application/json")
-		hreq.Header.Set("X-MC-Max-Wait", "1800")
+		hreq.Header.Set("X-MC-Max-Wait", strconv.Itoa(maxWait))
 		hreq.Header.Set("X-MC-Call-ID", callID)
 		if tok := os.Getenv("MC_TOKEN"); tok != "" {
 			hreq.Header.Set("Authorization", "Bearer "+tok)

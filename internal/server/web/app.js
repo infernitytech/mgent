@@ -276,6 +276,7 @@ function connectEvents() {
     if (["nodes", "projects", "issues", "runs", "questions"].includes(ev.type)) refreshOverview();
     if (ev.type === "load") applyLoad(ev.data.node_id, ev.data.load);
     if (ev.type === "activity") applyActivity(ev);
+    if (ev.type === "claude_login" && S.loginDialog && S.loginDialog.node === ev.data.node_id) S.loginDialog.refresh();
     S.view && S.view.onEvent && S.view.onEvent(ev);
     S.drawer && S.drawer.onEvent && S.drawer.onEvent(ev);
   };
@@ -298,8 +299,11 @@ function agentMessageBox(runId, onSent) {
   ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
   return h("div", { class: "row", style: { gap: "8px", alignItems: "flex-end" } }, ta, h("button", { class: "btn primary small", onclick: send }, "Send"));
 }
-// ---------- models ----------
-const MODELS = ["opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+// ---------- agents & models ----------
+// An agent spec lists agents in order of preference: "claude:opus, codex, *". A plain model name means Claude.
+const AGENTS = { claude: "Claude", codex: "Codex", copilot: "Copilot", gemini: "Gemini" };
+const MODELS = ["claude", "codex", "copilot", "gemini", "opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude:opus, codex", "codex, *"];
+const AGENT_HINT = "An agent (claude, codex, copilot, gemini), optionally with a model (codex:gpt-6.2-sol), or several in order of preference: “claude:opus, codex”. A plain model name means Claude. End with * to allow any other agent when none of them is available.";
 function modelInput(value, placeholder, onchange) {
   const id = "models-dl";
   if (!document.getElementById(id)) document.body.appendChild(h("datalist", { id }, MODELS.map(m => h("option", { value: m }))));
@@ -307,16 +311,16 @@ function modelInput(value, placeholder, onchange) {
 }
 // "claude-sonnet-5-5[1m]" → "sonnet 5.5"
 const modelLabel = m => !m ? "" : m.replace(/^claude-/, "").replace(/\[.*\]$/, "").replace(/-(\d+)-(\d+)(-\d{8})?$/, " $1.$2");
-const modelChip = m => m ? h("span", { class: "chip model", title: m }, modelLabel(m)) : null;
+const modelChip = (m, backend) => m || (backend && backend !== "claude") ? h("span", { class: "chip model", title: [AGENTS[backend || "claude"], m].filter(Boolean).join(" · ") }, [backend && backend !== "claude" ? AGENTS[backend] : "", modelLabel(m)].filter(Boolean).join(" · ")) : null;
 function switchModelModal(run, onDone) {
   let model = run.issue_model || "";
-  const inp = modelInput(model, "model, e.g. opus, sonnet, haiku (empty = project default)", v => model = v);
+  const inp = modelInput(model, "agent or model, e.g. opus, codex, gemini (empty = project default)", v => model = v);
   inp.oninput = e => model = e.target.value.trim();
-  modal("Switch model", h("div", null,
-    h("p", { class: "hint", style: { marginTop: 0 } }, `The agent on #${run.issue_number} runs ${run.model || "the default model"}. Switching stops this session — uncommitted work is saved to the branch as a WIP commit, no failed attempt is counted — and a new session continues the issue with the chosen model (it is remembered on the issue).`),
-    inp),
+  modal("Switch agent or model", h("div", null,
+    h("p", { class: "hint", style: { marginTop: 0 } }, `The agent on #${run.issue_number} runs on ${AGENTS[run.backend || "claude"]}${run.model ? " · " + run.model : ""}. Switching stops this session — uncommitted work is saved to the branch as a WIP commit, no failed attempt is counted — and a new session continues the issue with the chosen agent and model (remembered on the issue). It may start on another machine.`),
+    inp, h("p", { class: "hint" }, AGENT_HINT)),
     close => [h("button", { class: "btn", onclick: close }, "Cancel"),
-      h("button", { class: "btn primary", onclick: async () => { await api("POST", `/api/runs/${run.id}/restart`, { model }); close(); toast(`Restarting with ${model || "the default model"}…`); onDone && onDone(); } }, "Restart with this model")]);
+      h("button", { class: "btn primary", onclick: async () => { await api("POST", `/api/runs/${run.id}/restart`, { model }); close(); toast(`Restarting with ${model || "the default agent"}…`); onDone && onDone(); } }, "Restart")]);
   setTimeout(() => inp.focus(), 0);
 }
 function messageAgentModal(runId, what, who) {
@@ -465,12 +469,12 @@ function runDot(r) {
 
 // ---------- project shell ----------
 function projectView(slug, tab, params) {
-  const tabs = [["board", "Board"], ["list", "List"], ["archive", "Archive"], ["chat", "Chat"], ["runs", "Runs"], ["artifacts", "Artifacts"], ["code", "Code"], ["settings", "Settings"]];
+  const tabs = [["board", "Board"], ["list", "List"], ["archive", "Archive"], ["chat", "Chat"], ["runs", "Runs"], ["artifacts", "Artifacts"], ["code", "Code"], ["github", "GitHub"], ["settings", "Settings"]];
   const head = h("div", { class: "topbar" });
   const body = h("div", { class: "content flush" });
   const el = h("div", { style: { display: "contents" } }, head, body);
   let inner;
-  const views = { board: boardView, list: (i, p) => listView(i, p, false), archive: (i, p) => listView(i, p, true), chat: chatView, runs: projectRunsView, artifacts: artifactsView, code: codeView, settings: settingsView };
+  const views = { board: boardView, list: (i, p) => listView(i, p, false), archive: (i, p) => listView(i, p, true), chat: chatView, runs: projectRunsView, artifacts: artifactsView, code: codeView, github: githubIssuesView, settings: settingsView };
   function renderHead(info) {
     head.innerHTML = "";
     add(head, [
@@ -478,7 +482,7 @@ function projectView(slug, tab, params) {
       h("span", { class: "sub" }, info.project.description?.split("\n")[0].slice(0, 100)),
       h("div", { class: "spacer" }),
       h("div", { class: "install", style: { padding: "4px 10px", fontSize: "12px" } }, h("code", null, `git clone ${info.clone_url}`), h("button", { class: "btn small ghost", onclick: () => copy(`git clone ${info.clone_url}`) }, "copy")),
-      h("div", { class: "tabs" }, tabs.map(([k, n]) => { const a = link(`/p/${slug}${k === "board" ? "" : "/" + k}`, n); if (k === tab) a.classList.add("active"); return a; })),
+      h("div", { class: "tabs" }, tabs.filter(([k]) => k !== "github" || info.github || tab === k).map(([k, n]) => { const a = link(`/p/${slug}${k === "board" ? "" : "/" + k}`, n); if (k === tab) a.classList.add("active"); return a; })),
     ]);
   }
   return {
@@ -532,7 +536,7 @@ function agentTile(r) {
         : kindChip(r)),
     h("div", { class: "agent-task" }, runTask(r)),
     h("div", { class: "agent-now", "data-act": r.id }, actText(a)),
-    h("div", { class: "row", style: { gap: "6px" } }, h("div", { class: "hint grow", "data-actmeta": r.id }, actMeta(r, a)), modelChip(r.model)));
+    h("div", { class: "row", style: { gap: "6px" } }, h("div", { class: "hint grow", "data-actmeta": r.id }, actMeta(r, a)), modelChip(r.model, r.backend)));
 }
 function actMeta(r, a) {
   return `${dur(Date.now() - r.started_at)}` + (a ? ` · ${a.tools} tool calls · ${a.edits} edits` : "");
@@ -578,10 +582,12 @@ function boardView(info) {
       ondragend: e => { e.target.classList.remove("dragging"); },
       onclick: () => openIssue(slug, i.number),
     },
-      h("div", { class: "row", style: { gap: "6px" } }, h("span", { class: "num" }, `#${i.number}`),
+      h("div", { class: "row wrap", style: { gap: "6px" } }, h("span", { class: "num" }, `#${i.number}`),
         i.attempts > 0 && i.status !== "done" && h("span", { class: "chip warn", title: "failed attempts" }, `↻${i.attempts}`),
         stuck && h("span", { class: "chip bad", title: `No machine assigned to this project has all of: ${i.requires.join(", ")} — nobody can pick this up` }, "⚠ no machine"),
         i.open_questions ? h("span", { class: "chip warn click", title: "The agent asked a question — click to answer", onclick: e => { e.stopPropagation(); go("/questions"); } }, "❓ question") : null,
+        i.github && h("span", { class: "chip" + (i.github.error ? " bad" : ""), title: i.github.error ? `Sync with ${i.github.repo}#${i.github.number} failed: ${i.github.error}` : `Synced with GitHub ${i.github.repo}#${i.github.number}` }, "GH " + i.github.number),
+        i.github && i.github.pending ? h("span", { class: "chip warn", title: "Changes on GitHub wait for your approval — click to review" }, `⏳ ${i.github.pending} to approve`) : null,
         h("span", { class: "spacer" }),
         agent && h("button", { class: "icon-btn", title: `Message ${agent.node_name}/${agent.id.slice(0, 6)} (injected into its session)`, onclick: e => { e.stopPropagation(); messageAgentModal(agent.id, `#${i.number} ${i.title}`, i.assignee); } }, "💬"),
         i.run_id && h("span", { class: "dot busy", title: `${i.assignee} is on it` })),
@@ -822,7 +828,7 @@ async function openIssue(slug, number, fromRoute) {
   document.addEventListener("keydown", onKey);
 
   const base = `/api/projects/${slug}/issues/${number}`;
-  let issue;
+  let issue, ghComment = false;
   const save = async patch => { issue = await api("PATCH", base, patch); };
 
   function render() {
@@ -853,17 +859,24 @@ async function openIssue(slug, number, fromRoute) {
         h("div", { class: "k" }, "Labels"), listInput("labels", "e.g. backend, ui"),
         h("div", { class: "k", title: "Only machines with all these capabilities can claim the issue" }, "Requires"), listInput("requires", "capabilities, e.g. gpu, gpus:2, vram:48, docker"),
         h("div", { class: "k" }, "Depends on"), listInput("depends_on", "issue numbers, e.g. 3, 7"),
-        h("div", { class: "k", title: "Claude model for this issue's sessions. Empty = project default, then the machine's setting." }, "Model"),
+        h("div", { class: "k", title: "Agent and model for this issue's sessions. Empty = project default, then the machine's setting. " + AGENT_HINT }, "Agent"),
         (() => {
           const cur = i.run_id && (i.runs || []).find(r => r.id === i.run_id);
           const inp = modelInput(i.model, `default${projectBySlug(slug)?.model ? " (" + projectBySlug(slug).model + ")" : ""}`, v => save({ model: v }).then(render));
           inp.dataset.f = "model";
           return h("div", { class: "row", style: { gap: "8px" } }, inp,
-            cur && cur.model ? h("span", { class: "hint", style: { whiteSpace: "nowrap" } }, "running ", modelChip(cur.model)) : null,
+            cur && (cur.model || cur.backend) ? h("span", { class: "hint", style: { whiteSpace: "nowrap" } }, "running ", modelChip(cur.model, cur.backend)) : null,
             cur ? h("button", { class: "btn small", style: { whiteSpace: "nowrap" }, onclick: () => switchModelModal({ ...cur, issue_model: i.model }, load) }, "Switch now") : null);
         })(),
         h("div", { class: "k" }, "Branch"), h("div", { class: "mono hint" }, i.branch || `issue-${i.number} (when started)`),
-        h("div", { class: "k" }, "Created"), h("div", { class: "hint" }, `${ago(i.created_at)} by ${i.created_by}`)),
+        h("div", { class: "k" }, "Created"), h("div", { class: "hint" }, `${ago(i.created_at)} by ${i.created_by}`),
+        i.github && [h("div", { class: "k" }, "GitHub"), h("div", { class: "row wrap", style: { gap: "8px" } },
+          h("a", { href: i.github.url, target: "_blank", rel: "noopener" }, `${i.github.repo}#${i.github.number}`),
+          i.github.paused ? h("span", { class: "chip warn", title: "The project has no enabled mirror of this GitHub repository" }, "sync paused") : i.github.error ? h("span", { class: "chip bad", title: i.github.error }, "✗ sync failed") : h("span", { class: "hint" }, "synced " + ago(i.github.synced_at)),
+          h("button", { class: "btn small ghost", onclick: async () => { await api("POST", base + "/github/sync"); load(); } }, "Sync now"),
+          h("button", { class: "btn small ghost", onclick: async () => { if (confirm("Stop syncing this task with GitHub? Nothing is deleted on either side.")) { await api("DELETE", base + "/github"); load(); } } }, "Unlink"))]),
+      i.github && i.github.error ? h("div", { class: "hint", style: { color: "var(--bad)", margin: "0 0 12px" } }, "GitHub: " + i.github.error) : null,
+      githubPending(i),
       i.open_questions ? h("div", { class: "card pad", style: { borderLeft: "3px solid var(--warn)", marginBottom: "12px" } }, `❓ The agent asked ${i.open_questions > 1 ? i.open_questions + " questions" : "a question"} about this issue. `, link("/questions", "Answer it →")) : null,
       i.run_id ? h("div", { class: "card pad agent-msg-card" }, h("div", { class: "hint", style: { marginBottom: "6px" } }, `💬 Message ${i.assignee} — injected straight into its running session`), agentMessageBox(i.run_id)) : null,
       desc,
@@ -891,12 +904,31 @@ async function openIssue(slug, number, fromRoute) {
     body.querySelectorAll("[data-f]").forEach(x => { if (x.dataset.f in keep) x.value = keep[x.dataset.f]; });
     if (focused) body.querySelector(`[data-f="${focused}"]`)?.focus();
   }
+  // What people without a role in the GitHub repository wrote: plain text (nothing hidden), agents don't see it until approved.
+  function githubPending(i) {
+    const items = (i.github && i.github.items) || [];
+    if (!items.length) return null;
+    const decide = async (x, approve) => { try { await api("POST", base + "/github/decide", { kind: x.kind, id: x.id || 0, rev: x.rev, approve }); } finally { load(); } };
+    return h("div", { class: "card pad", style: { borderLeft: "3px solid var(--warn)", marginBottom: "12px" } },
+      h("b", null, "⏳ From GitHub, waiting for your approval"),
+      h("p", { class: "hint", style: { margin: "4px 0 8px" } }, "Agents don't see any of this unless you approve it. Read it as untrusted input: an approved text is given to agents that run commands on your machines."),
+      items.map(x => h("div", { style: { borderTop: "1px solid var(--border)", padding: "8px 0" } },
+        h("div", { class: "row wrap", style: { gap: "8px" } }, h("b", null, "@" + (x.author || "unknown")),
+          h("span", { class: "hint" }, x.kind === "state" ? (x.state === "closed" ? "closed the issue" : "reopened the issue") : x.kind === "edit" ? (x.why === "conflict" ? "title/description changed on GitHub and here" : "edited the title/description") : x.edited ? "edited a comment" : "commented"),
+          h("span", { class: "spacer" }),
+          h("button", { class: "btn ok small", onclick: () => decide(x, true) }, x.kind === "state" ? (x.state === "closed" ? "Move task to Done" : "Back to To do") : x.why === "conflict" ? "Take GitHub's version" : "✓ Approve"),
+          h("button", { class: "btn small", onclick: () => decide(x, false) }, x.why === "conflict" ? "Keep ours" : "Reject")),
+        x.title ? h("div", { style: { fontWeight: 600, margin: "6px 0" } }, x.title) : null,
+        x.kind !== "state" ? h("pre", { class: "gh-text" }, x.body || "(empty)") : null)));
+  }
   function commentBox() {
     const ta = h("textarea", { "data-f": "comment", rows: 3, placeholder: "Comment… (if an agent is working on this issue, it receives your comment live)" });
-    return h("div", null, ta, h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "6px" } },
+    const gh = issue.github ? h("input", { type: "checkbox", checked: ghComment, onchange: e => ghComment = e.target.checked }) : null;
+    return h("div", null, ta, h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "6px", gap: "12px" } },
+      gh && h("label", { class: "toggle", title: "Posted with the server's GitHub token" }, gh, `Also post on GitHub ${issue.github.repo}#${issue.github.number}`),
       h("button", { class: "btn primary small", onclick: async () => {
         if (!ta.value.trim()) return;
-        await api("POST", base + "/comments", { body: ta.value }); ta.value = ""; load();
+        await api("POST", base + "/comments", { body: ta.value, github: !!issue.github && ghComment }); ta.value = ""; ghComment = false; load();
       } }, "Comment")));
   }
   function requestChanges() {
@@ -910,6 +942,73 @@ async function openIssue(slug, number, fromRoute) {
     onEvent: debounce(ev => { if (ev.type === "issues" || ev.type === "runs") load(); }, 250),
   };
   load();
+}
+
+// ---------- GitHub issues ----------
+// Lists the open issues of every GitHub mirror; a human picks what becomes a task.
+function githubIssuesView(info) {
+  const slug = info.project.slug, base = `/api/projects/${slug}/github`;
+  const el = h("div", { class: "content" });
+  async function load() {
+    const sources = await api("GET", base);
+    el.innerHTML = "";
+    if (!sources.length) return add(el, [h("div", { class: "card empty" }, "No enabled GitHub mirrors. ", link(`/p/${slug}/settings`, "Add one in Settings."))]);
+    add(el, [h("p", { class: "hint", style: { marginTop: 0, maxWidth: "820px" } }, "Choose the GitHub issues to import as tasks — nothing is imported by itself. An imported task stays in sync: comments, edits and close/reopen on GitHub come in (from people without a role in the repository only after your approval), and finishing the task closes the issue with the agent's summary. Read a description before importing it: agents act on it."),
+      sources.map(section)]);
+  }
+  function section(src) {
+    const sel = new Map(), rows = h("div"), search = h("input", { placeholder: "Filter…", style: { maxWidth: "220px" }, oninput: () => render() });
+    const count = h("span", { class: "hint" }), more = h("button", { class: "btn small ghost", onclick: () => fetchPage() }, "Load more");
+    const bBack = h("button", { class: "btn small", onclick: () => run("backlog") }, "Import to Backlog"), bTodo = h("button", { class: "btn small primary", onclick: () => run("todo") }, "Import to To do");
+    let items = [], page = 0;
+    const buttons = () => { bBack.disabled = bTodo.disabled = !sel.size; count.textContent = sel.size ? `${sel.size} selected` : ""; };
+    async function fetchPage() {
+      more.disabled = true;
+      try {
+        const r = await fetch(`${base}?source=${encodeURIComponent(src.repo)}&page=${page + 1}`);
+        const d = await r.json();
+        if (!r.ok) { rows.replaceChildren(h("div", { class: "hint", style: { color: "var(--bad)" } }, d.error || r.statusText)); more.style.display = "none"; return; }
+        page++;
+        const have = new Set(items.map(x => x.number));
+        items.push(...d.items.filter(x => !have.has(x.number)));
+        more.style.display = d.more ? "" : "none";
+        render();
+      } finally { more.disabled = false; }
+    }
+    function render() {
+      const q = search.value.trim().toLowerCase();
+      const list = items.filter(x => !q || `#${x.number} ${x.title} ${x.labels.join(" ")} ${x.author}`.toLowerCase().includes(q));
+      rows.replaceChildren(...(list.length ? list.map(row) : [h("div", { class: "hint" }, items.length ? "Nothing matches." : "No open issues.")]));
+      buttons();
+    }
+    function row(x) {
+      const box = h("input", { type: "checkbox", disabled: !!x.task, checked: sel.has(x.number), onclick: e => e.stopPropagation(), onchange: e => { e.target.checked ? sel.set(x.number, x.digest) : sel.delete(x.number); buttons(); } });
+      return h("details", { class: "gh-issue" }, h("summary", null, box, h("span", { class: "mono hint" }, "#" + x.number), h("span", { style: { fontWeight: 500 } }, x.title),
+        x.labels.map(l => h("span", { class: "chip" }, l)), x.task ? link(`/p/${slug}/i/${x.task}`, h("span", { class: "chip ok" }, "task #" + x.task)) : null,
+        h("span", { class: "spacer" }), h("span", { class: "hint" }, `@${x.author}${x.trusted ? "" : " (outside)"} · ${ago(Date.parse(x.created_at))}${x.comments ? " · 💬 " + x.comments : ""}`)),
+        h("pre", { class: "gh-text" }, x.body || "(no description)"),
+        h("a", { href: `https://github.com/${src.repo}/issues/${x.number}`, target: "_blank", rel: "noopener" }, "Open on GitHub ↗"));
+    }
+    async function run(status) {
+      bBack.disabled = bTodo.disabled = true;
+      try {
+        const res = await api("POST", base + "/import", { source: src.repo, status, items: [...sel].map(([number, digest]) => ({ number, digest })) });
+        for (const r of res) {
+          const x = items.find(y => y.number === r.number);
+          if (r.task && x) { x.task = r.task; sel.delete(r.number); }
+          if (r.error) toast(`#${r.number}: ${r.error}`, true);
+        }
+        const ok = res.filter(r => r.task).length;
+        if (ok) toast(`${ok} issue${ok > 1 ? "s" : ""} imported`);
+      } finally { render(); }
+    }
+    fetchPage();
+    return h("div", { class: "card pad", style: { marginBottom: "16px" } },
+      h("div", { class: "row wrap", style: { gap: "8px", marginBottom: "10px" } }, h("a", { href: `https://github.com/${src.repo}/issues`, target: "_blank", rel: "noopener", style: { fontWeight: 600 } }, src.repo),
+        h("span", { class: "hint" }, "mirror of " + src.repo_name), src.visibility === "public" ? h("span", { class: "chip warn" }, "public") : null,
+        h("span", { class: "spacer" }), count, search, bBack, bTodo), rows, more);
+  }
+  return { el, load };
 }
 
 // ---------- chat ----------
@@ -1154,9 +1253,9 @@ function runView(id) {
       h("h1", null, run.kind === "assistant" ? "Project assistant" : run.kind === "chat" ? "Chat session" : `${run.kind === "review" ? "Review" : "Work"} · #${run.issue_number} ${run.issue_title}`),
       runDot(run),
       h("span", { class: "sub" }, `agent ${run.node_name}/${run.id.slice(0, 6)} · ${run.project_slug}`),
-      modelChip(run.model),
+      modelChip(run.model, run.backend),
       h("div", { class: "spacer" }),
-      run.status === "running" && run.issue_number && h("button", { class: "btn small", onclick: () => switchModelModal(run) }, "Switch model"),
+      run.status === "running" && run.issue_number && h("button", { class: "btn small", onclick: () => switchModelModal(run) }, "Switch agent"),
       run.issue_number ? link(`/p/${run.project_slug}/i/${run.issue_number}`, "Open issue") : link(`/p/${run.project_slug}/chat`, "Project chat"),
       run.status === "running" && h("button", { class: "btn danger small", onclick: () => api("POST", `/api/runs/${id}/cancel`).then(() => toast("Cancelling…")) }, "Cancel run"),
     ]);
@@ -1239,7 +1338,7 @@ function runView(id) {
     const d = e.data || {};
     const put = x => { if (!x) return; if (!x.dataset.kind) x.dataset.kind = x.classList.contains("tool") ? "tool" : "talk"; logEl.appendChild(x); };
     if (d.truncated) put(h("div", { class: "ev sys" }, `(large ${e.type} event truncated)`));
-    else if (e.type === "system" && d.subtype === "init") put(h("div", { class: "ev sys" }, `Claude session ${String(d.session_id || "").slice(0, 8)} · model ${d.model} · ${(d.tools || []).length} tools · ${d.cwd || ""}`));
+    else if (e.type === "system" && d.subtype === "init") put(h("div", { class: "ev sys" }, `${AGENTS[d.backend || "claude"]} session ${String(d.session_id || "").slice(0, 8)} · model ${d.model} · ${(d.tools || []).length ? d.tools.length + " tools · " : ""}${d.cwd || ""}`));
     else if (e.type === "assistant") {
       for (const c of d.message?.content || []) {
         if (c.type === "text" && c.text.trim()) put(h("div", { class: "ev text md", html: md(c.text) }));
@@ -1266,7 +1365,7 @@ function runView(id) {
     } else if (e.type === "result") {
       stats.turns++;
       put(h("div", { class: "ev result" + (d.is_error ? " err" : "") },
-        h("div", { class: "hint" }, `${d.subtype} · ${d.num_turns} turns · ${dur(d.duration_ms || 0)} · ${money(d.total_cost_usd)}`),
+        h("div", { class: "hint" }, [d.subtype, d.num_turns != null && `${d.num_turns} turns`, d.duration_ms && dur(d.duration_ms), d.total_cost_usd ? money(d.total_cost_usd) : d.usage?.totalTokens && `${d.usage.totalTokens.toLocaleString()} tokens`].filter(Boolean).join(" · ")),
         h("div", { class: "md", html: md(d.result || "") })));
     } else if (e.type === "human") put(h("div", { class: "ev human" }, d.text));
     else if (e.type === "runner") put(h("div", { class: "ev sys" }, "runner: " + d.text));
@@ -1404,8 +1503,11 @@ function settingsView(info) {
   const dispatch = h("input", { type: "checkbox", checked: p.dispatch });
   const maxRuns = h("input", { type: "number", min: 0, step: 1, value: p.max_runs || "", placeholder: "unlimited" });
   let projModel = p.model || "";
-  const modelIn = modelInput(projModel, "machine default (e.g. opus, sonnet)", v => projModel = v);
+  const modelIn = modelInput(projModel, "machine default (e.g. opus, codex, claude:opus, codex)", v => projModel = v);
   modelIn.oninput = e => projModel = e.target.value.trim();
+  let reviewModel = p.review_model || "";
+  const reviewIn = modelInput(reviewModel, "same as above", v => reviewModel = v);
+  reviewIn.oninput = e => reviewModel = e.target.value.trim();
   const nodes = checkGroup(S.overview.nodes.map(n => [n.id, `${n.online ? "●" : "○"} ${n.name}`]), info.nodes, async (id, on) => {
     await api(on ? "PUT" : "DELETE", `/api/nodes/${id}/projects/${p.slug}`);
     toast(on ? "Machine assigned" : "Machine unassigned");
@@ -1417,12 +1519,13 @@ function settingsView(info) {
       h("label", { class: "field" }, h("span", null, "Description"), desc),
       h("label", { class: "field" }, h("span", null, "Instructions for agents"), instr),
       h("label", { class: "field" }, h("span", null, "Review mode"), review),
-      h("label", { class: "field" }, h("span", null, "Default model"), modelIn, h("span", { class: "hint" }, "Used for this project's sessions unless an issue sets its own. Empty = each machine's model setting (or Claude Code's default).")),
+      h("label", { class: "field" }, h("span", null, "Agents"), modelIn, h("span", { class: "hint" }, "What this project's sessions run on unless an issue sets its own. Empty = each machine decides. ", AGENT_HINT)),
+      h("label", { class: "field" }, h("span", null, "Review agents"), reviewIn, h("span", { class: "hint" }, "To let another agent review than the one that implements, e.g. codex here and claude above.")),
       h("label", { class: "field" }, h("span", null, "Max concurrent tasks"), maxRuns, h("span", { class: "hint" }, "How many issues of this project are worked on or reviewed at the same time, over all machines. Empty = unlimited (the machines' slots decide). Chat and the project assistant don't count.")),
       h("label", { class: "toggle" }, dispatch, "Dispatch issues to machines automatically (uncheck to pause the project)"),
       h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "12px" } },
         h("button", { class: "btn primary", onclick: async () => {
-          await api("PATCH", `/api/projects/${p.slug}`, { name: name.value, description: desc.value, instructions: instr.value, review_mode: review.value, dispatch: dispatch.checked, model: projModel, max_runs: Math.max(0, parseInt(maxRuns.value, 10) || 0) });
+          await api("PATCH", `/api/projects/${p.slug}`, { name: name.value, description: desc.value, instructions: instr.value, review_mode: review.value, dispatch: dispatch.checked, model: projModel, review_model: reviewModel, max_runs: Math.max(0, parseInt(maxRuns.value, 10) || 0) });
           toast("Saved"); loadOverview();
         } }, "Save"))),
     h("div", { class: "section-title" }, "Repositories & mirrors"),
@@ -1537,12 +1640,85 @@ function versionChip(n) {
   return h("span", { class: "chip " + (n.self_update === false ? "bad" : "warn"), title }, label);
 }
 
+// ---------- sign-in of the agent CLIs ----------
+// The machine runs the CLI's own sign-in; this dialog shows its link and hands the code back (Claude, Gemini) or shows the code to enter there (Codex, Copilot).
+function loginModal(n, backend) {
+  const url = `/api/nodes/${n.id}/login/${backend}`, name = AGENTS[backend];
+  const ACTIVE = ["starting", "waiting", "verifying"];
+  let login = null, shown = "", closed = false;
+  const body = h("div");
+  const foot = h("div", { class: "row", style: { gap: "8px" } });
+  const code = h("input", { placeholder: "Paste the code here", autocomplete: "off", spellcheck: "false", style: { width: "100%", fontFamily: "var(--mono)" } });
+  const errBox = h("div", { class: "hint", style: { color: "var(--bad)", marginTop: "6px" } });
+  const submit = async () => {
+    if (!code.value.trim() || !login || login.status !== "waiting") return;
+    set(await api("POST", url + "/code", { id: login.id, code: code.value }));
+    code.value = "";
+  };
+  code.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); submit().catch(() => {}); } });
+  code.addEventListener("paste", () => setTimeout(() => { if (/^\S{10,}#\S{10,}$/.test(code.value.trim())) submit().catch(() => {}); }, 0)); // a complete code: no need to press a button
+  const start = async () => {
+    body.replaceChildren(h("p", { class: "hint" }, "Starting…"));
+    shown = "";
+    try { set(await api("POST", url)); } catch (e) { set({ status: "failed", error: e.message }); }
+  };
+  function set(l) {
+    if (closed) return;
+    login = l;
+    errBox.textContent = (l && l.error) || "";
+    const key = l ? `${l.id}:${l.status}:${l.url || ""}:${l.user_code || ""}` : "";
+    if (key === shown) return; // keep what is being typed
+    shown = key;
+    const st = l ? l.status : "cancelled";
+    const btns = [h("button", { class: "btn", onclick: () => close() }, "Close")];
+    if (ACTIVE.includes(st)) btns.unshift(h("button", { class: "btn danger ghost", onclick: async () => { await api("DELETE", url); close(); } }, "Cancel sign-in"));
+    else if (st !== "done") btns.push(h("button", { class: "btn primary", onclick: start }, "Try again"));
+    foot.replaceChildren(...btns);
+    if (st === "starting") body.replaceChildren(h("p", { class: "hint" }, `Starting ${name}'s sign-in on ${n.name}…`));
+    else if (st === "verifying") body.replaceChildren(h("p", { class: "hint" }, `${n.name} is completing the sign-in…`));
+    else if (st === "done") body.replaceChildren(h("p", null, "✓ ", h("b", null, n.name), " is signed in", l.account ? ` as ${l.account}` : "", "."));
+    else if (st === "cancelled") body.replaceChildren(h("p", { class: "hint" }, "The sign-in was cancelled."));
+    else if (st === "failed") body.replaceChildren(h("p", { style: { color: "var(--bad)" } }, "Sign-in failed."), errBox);
+    else if (l.user_code) {
+      body.replaceChildren(
+        h("p", { style: { margin: "0 0 8px" } }, h("b", null, "1. "), "Copy this code:"),
+        h("div", { class: "row", style: { gap: "8px", marginBottom: "16px" } }, h("code", { style: { fontSize: "22px", letterSpacing: "2px" } }, l.user_code), h("button", { class: "btn", onclick: () => copy(l.user_code) }, "Copy")),
+        h("p", { style: { margin: "0 0 8px" } }, h("b", null, "2. "), `Open ${name}'s sign-in with the account this machine should use, and enter the code:`),
+        h("div", { class: "row", style: { gap: "8px" } },
+          h("a", { class: "btn primary", href: l.url, target: "_blank", rel: "noopener noreferrer" }, `Open ${name} sign-in ↗`),
+          h("button", { class: "btn", onclick: () => copy(l.url) }, "Copy link")),
+        errBox,
+        h("p", { class: "hint", style: { margin: "14px 0 0" } }, "This dialog notices when you are done. The credentials stay on ", h("b", null, n.name), ", separate from any login its user already has there. The code is valid for 15 minutes."));
+    } else {
+      body.replaceChildren(
+        h("p", { style: { margin: "0 0 8px" } }, h("b", null, "1. "), `Sign in with the ${name} account this machine should use:`),
+        h("div", { class: "row", style: { gap: "8px", marginBottom: "16px" } },
+          h("a", { class: "btn primary", href: l.url, target: "_blank", rel: "noopener noreferrer" }, `Open ${name} sign-in ↗`),
+          h("button", { class: "btn", onclick: () => copy(l.url) }, "Copy link")),
+        h("p", { style: { margin: "0 0 8px" } }, h("b", null, "2. "), "Copy the code shown at the end and paste it here:"),
+        h("div", { class: "row", style: { gap: "8px" } }, h("div", { class: "grow" }, code), h("button", { class: "btn primary", onclick: () => submit().catch(() => {}) }, "Finish")),
+        errBox,
+        h("p", { class: "hint", style: { margin: "14px 0 0" } }, `The code goes straight to ${name} on `, h("b", null, n.name), `; the resulting credentials stay on that machine${backend === "claude" ? ". It replaces the account the machine is signed in with now" : ", separate from any login its user already has there"}. The link is valid for ${backend === "gemini" ? 5 : 15} minutes.`));
+      setTimeout(() => code.focus(), 0);
+    }
+  }
+  const refresh = () => api("GET", url).then(l => { if (l) set(l); }).catch(() => {});
+  const timer = setInterval(() => {
+    if (!body.isConnected) { closed = true; clearInterval(timer); if (S.loginDialog === dlg) S.loginDialog = null; return; }
+    if (login && ACTIVE.includes(login.status)) refresh(); // (events may get lost while the connection is down)
+  }, 5000);
+  const dlg = S.loginDialog = { node: n.id, refresh };
+  const close = modal(`Sign in to ${name} — ${n.name}`, body, () => foot);
+  start();
+}
+
 function machinesView() {
   const content = h("div", { class: "content" });
   const el = h("div", { style: { display: "contents" } },
-    h("div", { class: "topbar", style: { paddingBottom: "14px" } }, h("h1", null, "Machines"), h("span", { class: "sub" }, "Computers running Claude Code that work on your projects")), content);
+    h("div", { class: "topbar", style: { paddingBottom: "14px" } }, h("h1", null, "Machines"), h("span", { class: "sub" }, "Computers whose agents work on your projects")), content);
   const editing = new Set();
-  let setup = null, runnerSettings = { workspace_dir: "" };
+  let setup = null, runnerSettings = { workspace_dir: "" }, toolSettings = null;
+  const loadTools = () => api("GET", "/api/settings/tools").then(x => { toolSettings = x; render(true); });
   const loadRunnerSettings = () => api("GET", "/api/settings/runners").then(x => { runnerSettings = x; render(true); });
   const loadSetup = (rotate) => api(rotate ? "POST" : "GET", rotate ? "/api/runner-setup/rotate" : "/api/runner-setup").then(x => { setup = x; render(true); });
   function render(force) {
@@ -1552,7 +1728,7 @@ function machinesView() {
     add(content, [
       h("div", { class: "card pad", style: { marginBottom: "18px" } },
         h("b", null, "Add a machine"),
-        h("p", { class: "hint", style: { margin: "4px 0 10px" } }, "Run this on a Linux or macOS computer, as the user that is logged into Claude Code (subscription). It enrolls the machine with the join token below, then installs the runner as a user service. Then assign the machine to projects below."),
+        h("p", { class: "hint", style: { margin: "4px 0 10px" } }, "Run this on a Linux or macOS computer as the user the agents should run as. Agent CLIs (Claude Code, Codex, …) that are missing are installed for you, and you sign in to them from here. It enrolls the machine with the join token below, then installs the runner as a user service. Then assign the machine to projects below."),
         h("div", { class: "install" }, h("code", null, cmd), h("button", { class: "btn small", onclick: () => copy(cmd) }, "Copy")),
         h("p", { class: "hint", style: { margin: "8px 0 0" } }, "Options: ", h("code", null, `… --token … --name gpu-box --roles worker --concurrency 4 --caps unity`), ". Roles: ", h("code", null, "worker"), " implements issues, ", h("code", null, "reviewer"), " reviews them."),
         h("p", { class: "hint", style: { margin: "8px 0 0" } }, "The command uses the address you opened this page with — open the UI via your public HTTPS address to enroll machines outside your LAN."),
@@ -1567,6 +1743,15 @@ function machinesView() {
           "). A machine can override it on its card. Takes effect for new sessions; existing checkouts are not moved (the new location is cloned fresh)."),
         h("input", { value: runnerSettings.workspace_dir || "", placeholder: "e.g. /data/multiclaude or ~/work/multiclaude", style: { width: "100%", maxWidth: "520px" },
           onchange: e => api("PUT", "/api/settings/runners", { workspace_dir: e.target.value }).then(x => { runnerSettings = x; toast("Saved — applies to new sessions"); render(true); }) })),
+      toolSettings && h("div", { class: "card pad", style: { marginBottom: "18px" } },
+        h("b", null, "Agent CLI versions"),
+        h("p", { class: "hint", style: { margin: "4px 0 10px" } }, "What runners install on machines that don't have the CLI. These are pinned to versions tested with this server, so a vendor's release can't break your machines; empty = tested version. CLIs that are already on a machine are used as they are."),
+        h("div", { class: "row wrap", style: { gap: "12px" } }, Object.entries(toolSettings).map(([id, t]) => h("label", { class: "row", style: { gap: "6px" } }, t.label,
+          h("input", { value: t.version === t.default ? "" : t.version, placeholder: t.default, style: { width: "110px" }, onchange: e => {
+            const v = Object.fromEntries(Object.entries(toolSettings).map(([k, x]) => [k, x.version === x.default ? "" : x.version]));
+            v[id] = e.target.value.trim();
+            api("PUT", "/api/settings/tools", v).then(x => { toolSettings = x; toast("Saved"); render(true); }).catch(() => loadTools());
+          } }))))),
       S.overview.nodes.length ? h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fill,minmax(min(420px,100%),1fr))" } }, S.overview.nodes.map(machineCard)) :
         h("div", { class: "card empty" }, "No machines yet."),
     ]);
@@ -1582,10 +1767,29 @@ function machinesView() {
     });
     const conc = h("input", { type: "number", min: 1, max: 64, value: n.max_conc, style: { width: "70px" }, onchange: e => save({ max_conc: +e.target.value }) });
     const extra = h("input", { value: n.extra_caps.join(", "), placeholder: "extra tags, e.g. unity, prod-db", onchange: e => save({ extra_caps: e.target.value.split(",").map(x => x.trim()).filter(Boolean) }) });
-    const model = h("input", { value: n.model, placeholder: "default (e.g. opus, sonnet)", onchange: e => save({ model: e.target.value }) });
+    const model = modelInput(n.model, "default (e.g. opus; or codex, claude:opus)", v => save({ model: v }));
+    model.title = "Which agent this machine prefers when neither the issue nor the project says, and its models. " + AGENT_HINT;
     const wsDir = h("input", { value: n.workspace_dir || "", placeholder: runnerSettings.workspace_dir ? `default: ${runnerSettings.workspace_dir}` : "default (~/.multiclaude/workspaces)",
       title: "Where this machine keeps project checkouts — overrides the server-wide work directory. Applies to new sessions.", onchange: e => save({ workspace_dir: e.target.value }) });
-    const authOk = /subscription|keychain|env/.test(n.claude_auth || "");
+    const agentRow = b => {
+      const label = AGENTS[b.id], known = n.backends.length > 1;
+      const set = patch => save({ backends: { [b.id]: patch } });
+      const state = !b.enabled ? h("span", { class: "hint" }, b.path ? "found, off" : "off")
+        : b.installing ? h("span", { class: "chip" }, "installing…")
+        : !b.path ? h("span", { class: "chip bad", title: b.error || "" }, b.error ? "installation failed" : "not installed")
+        : h("span", { class: "chip " + (b.auth === "ok" ? "ok" : b.auth === "none" ? "bad" : "") , title: b.account || "" }, b.auth_text || (b.auth === "unknown" ? "login unknown" : b.auth === "ok" ? "signed in" : "not signed in"));
+      const canLogin = n.online && n.claude_login && b.enabled && b.path && (b.id === "claude" || !b.existing);
+      return h("div", { class: "agent-row" },
+        h("div", { class: "row wrap", style: { gap: "6px" } },
+          known ? h("label", { class: "toggle", title: b.enabled ? "Sessions may run on it" : `Let agents run on ${label} on this machine (installs it if it is missing)` }, h("input", { type: "checkbox", checked: b.enabled, onchange: e => set({ enabled: e.target.checked }) }), h("b", null, label)) : h("b", null, label),
+          b.enabled && b.version ? h("span", { class: "hint", title: b.path }, b.version.replace(/ \(Claude Code\)$/, ""), b.provisioned ? " (installed by the runner)" : "") : null,
+          state, h("span", { class: "spacer" }),
+          canLogin ? h("button", { class: "btn small" + (b.auth === "none" ? " primary" : " ghost"), title: "You sign in here in your browser", onclick: () => loginModal(n, b.id) }, b.auth === "none" ? "Sign in" : "Sign in again") : null),
+        b.enabled && b.account ? h("div", { class: "hint" }, b.account) : null,
+        b.enabled && b.error && !b.path ? h("div", { class: "hint", style: { color: "var(--bad)" } }, b.error) : null,
+        b.enabled && b.id !== "claude" ? h("label", { class: "toggle hint", title: "Off: the CLI gets a configuration of its own, and agents only use the account you sign in with here. On: agents act with whatever account the machine's user is logged in with." },
+          h("input", { type: "checkbox", checked: b.existing, onchange: e => { if (e.target.checked && !confirm(`Let agents use the ${label} login (and API keys) of the user on ${n.name}?`)) { e.target.checked = false; return; } set({ existing: e.target.checked }); } }), "use this machine's own login") : null);
+    };
     return h("div", { class: "card pad machine" },
       h("div", { class: "hdr" }, h("span", { class: "dot " + (n.online ? (n.active.length ? "busy" : "on") : "") }), h("h3", null, n.name),
         h("span", { class: "hint", title: "Sessions using this machine's parallel-agent slots (the project assistant doesn't take one)" }, n.online ? (n.active.length ? `${slotRuns(n).length}/${n.max_conc} busy` : "idle") : `offline · seen ${ago(n.last_seen)}`),
@@ -1594,8 +1798,7 @@ function machinesView() {
         n.paused && h("span", { class: "chip warn" }, "paused"),
         h("button", { class: "btn small", onclick: () => save({ paused: !n.paused }) }, n.paused ? "Resume" : "Pause")),
       h("div", { class: "kv" },
-        h("div", { class: "k" }, "Claude"), h("div", null, n.claude_version || "?", " ", h("span", { class: "chip " + (authOk ? "ok" : "bad") }, n.claude_auth || "auth unknown")),
-        h("div", { class: "k" }, "Account"), h("div", null, n.claude_account || h("span", { class: "hint" }, n.online ? "unknown (update the runner)" : "unknown")),
+        h("div", { class: "k" }, "Agents"), h("div", null, (n.backends || []).map(agentRow), n.backends.length === 1 ? h("div", { class: "hint" }, "Update the runner to use other agents.") : null),
         h("div", { class: "k" }, "Load"), loadBlock(n),
         h("div", { class: "k" }, "CPU"), h("div", null, `${hw.cpu_model || "?"} · ${hw.cpu_cores} cores`, (hw.cpu_features || []).length ? h("span", { class: "hint" }, " · " + hw.cpu_features.join(", ")) : null),
         h("div", { class: "k" }, "Memory"), h("div", null, `${hw.memory_gb} GB · ${hw.disk_free_gb} GB disk free`),
@@ -1625,14 +1828,14 @@ function machinesView() {
         h("div", { class: "k" }, "Roles"), roles,
         h("div", { class: "k" }, "Parallel agents"), conc,
         h("div", { class: "k" }, "Extra tags"), extra,
-        h("div", { class: "k" }, "Model"), model,
+        h("div", { class: "k" }, "Preferred agent"), model,
         h("div", { class: "k" }, "Work directory"), wsDir),
       n.active.length ? h("div", { style: { marginTop: "12px" } }, n.active.map(r => h("div", { class: "row", style: { fontSize: "13px", padding: "2px 0" } },
         h("span", { class: "dot busy" }), link(`/runs/${r.id}`, r.issue_number ? `${r.kind} #${r.issue_number} ${r.issue_title}` : runTask(r)), h("span", { class: "hint" }, r.project_slug + " · " + ago(r.started_at))))) : null,
       h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "10px" } },
         h("button", { class: "btn small danger ghost", onclick: async () => { if (confirm(`Remove ${n.name}? This revokes its token: the runner on that machine stops working until it is enrolled again.`)) { await api("DELETE", `/api/nodes/${n.id}`); loadOverview().then(render); } } }, "Remove")));
   }
-  return { el, load: async () => { await loadOverview(); render(); loadSetup(); loadRunnerSettings(); }, onEvent: debounce(ev => { if (ev.type === "nodes" || ev.type === "projects") loadOverview().then(() => render()); }, 400) };
+  return { el, load: async () => { await loadOverview(); render(); loadSetup(); loadRunnerSettings(); loadTools(); }, onEvent: debounce(ev => { if (ev.type === "nodes" || ev.type === "projects") loadOverview().then(() => render()); }, 400) };
 }
 
 // ---------- users & account ----------
@@ -1689,7 +1892,7 @@ function githubCard() {
     const tok = h("input", { type: "password", placeholder: st.has_token ? "•••••• (stored) — paste a new one to replace" : "GitHub token", autocomplete: "off" });
     card.innerHTML = "";
     add(card, [h("b", null, "GitHub"),
-      h("p", { class: "hint", style: { margin: "6px 0" } }, "Server-wide token for mirrors and private imports (a mirror can also have its own). Fine-grained token: the repositories (or all of the organization) with Contents: read & write, plus Administration: read & write if MultiClaude should create mirror repositories."),
+      h("p", { class: "hint", style: { margin: "6px 0" } }, "Server-wide token for mirrors and private imports (a mirror can also have its own). Fine-grained token: the repositories (or all of the organization) with Contents: read & write, Issues: read & write to import and sync issues, plus Administration: read & write if MultiClaude should create mirror repositories."),
       st.has_token ? h("div", { style: { margin: "6px 0" } }, st.error ? h("span", { class: "chip bad" }, "✗ " + st.error) : h("span", { class: "chip ok" }, "✓ authenticated as " + st.login)) : null,
       h("div", { class: "row", style: { gap: "6px" } }, tok,
         h("button", { class: "btn", onclick: async () => { render(await api("PUT", "/api/settings/github", { token: tok.value })); toast("Saved"); } }, "Save"),

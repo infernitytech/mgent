@@ -55,6 +55,11 @@ type Server struct {
 
 	gitc *gitCache
 
+	ghWake chan struct{} // local changes may have to go to GitHub
+
+	loginMu sync.Mutex
+	logins  map[string]*nodeLogin // node id → latest sign-in (in memory only)
+
 	claimMu sync.Mutex // one claimWork at a time, for limits that span machines
 
 	internalToken string // lets the server talk to its own git endpoint
@@ -83,6 +88,8 @@ func New(dataDir, addr, downloadDir string) (*Server, error) {
 		DataDir: dataDir, Addr: addr, DownloadDir: downloadDir, db: db,
 		hub:    newHub(),
 		gitc:   newGitCache(),
+		ghWake: make(chan struct{}, 1),
+		logins: map[string]*nodeLogin{},
 		queues: map[string][]proto.Command{},
 		polls:  map[string]int{},
 		notify: map[string]chan struct{}{},
@@ -131,6 +138,7 @@ func (s *Server) Run() error {
 	s.joinToken()
 	go s.reaper()
 	go s.mirrorLoop()
+	go s.ghLoop()
 	go s.maintenanceLoop()
 	go s.updateCheckLoop()
 	mux := http.NewServeMux()
@@ -248,6 +256,11 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("PATCH /api/projects/{slug}/repos/{repo}/mirrors/{mid}", s.apiUpdateMirror)
 	m.HandleFunc("DELETE /api/projects/{slug}/repos/{repo}/mirrors/{mid}", s.apiDeleteMirror)
 	m.HandleFunc("POST /api/projects/{slug}/repos/{repo}/mirrors/{mid}/sync", s.apiSyncMirror)
+	m.HandleFunc("GET /api/projects/{slug}/github", s.apiGitHubIssues)
+	m.HandleFunc("POST /api/projects/{slug}/github/import", s.apiGitHubImport)
+	m.HandleFunc("POST /api/projects/{slug}/issues/{n}/github/decide", s.apiGitHubDecide)
+	m.HandleFunc("POST /api/projects/{slug}/issues/{n}/github/sync", s.apiGitHubSync)
+	m.HandleFunc("DELETE /api/projects/{slug}/issues/{n}/github", s.apiGitHubUnlink)
 	m.HandleFunc("GET /api/settings/github", s.apiGitHubSettings)
 	m.HandleFunc("PUT /api/settings/github", s.apiGitHubSettings)
 	m.HandleFunc("GET /api/settings/runners", s.apiRunnerSettings)
@@ -271,6 +284,12 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/nodes/{id}", s.apiDeleteNode)
 	m.HandleFunc("PUT /api/nodes/{id}/projects/{slug}", s.apiAssignNode)
 	m.HandleFunc("DELETE /api/nodes/{id}/projects/{slug}", s.apiUnassignNode)
+	m.HandleFunc("GET /api/nodes/{id}/login/{backend}", s.apiNodeLogin)
+	m.HandleFunc("POST /api/nodes/{id}/login/{backend}", s.apiStartLogin)
+	m.HandleFunc("DELETE /api/nodes/{id}/login/{backend}", s.apiCancelLogin)
+	m.HandleFunc("POST /api/nodes/{id}/login/{backend}/code", s.apiLoginCode)
+	m.HandleFunc("GET /api/settings/tools", s.apiToolVersions)
+	m.HandleFunc("PUT /api/settings/tools", s.apiToolVersions)
 	m.HandleFunc("GET /api/runs/{id}", s.apiRun)
 	m.HandleFunc("GET /api/runs/{id}/events", s.apiRunEvents)
 	m.HandleFunc("POST /api/runs/{id}/message", s.apiRunMessage)
@@ -284,6 +303,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/runner/runs/{id}/finish", s.runnerFinish)
 	m.HandleFunc("POST /api/agent/call", s.agentCall)
 	m.HandleFunc("POST /api/runner/load", s.runnerLoad)
+	m.HandleFunc("POST /api/runner/claude-login", s.runnerLogin)
+	m.HandleFunc("POST /api/runner/backends", s.runnerBackends)
 
 	// Runner distribution
 	m.HandleFunc("GET /install.sh", s.installScript)

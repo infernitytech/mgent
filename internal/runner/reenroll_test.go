@@ -29,7 +29,7 @@ func TestRegisterAdoptsNewerEnrollment(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	r := &Runner{cfg: Config{WorkDir: dir, Server: srv.URL, ClaudePath: "/bin/true"}, http: srv.Client(),
+	r := &Runner{tools: newToolbox(), cfg: Config{WorkDir: dir, Server: srv.URL, ClaudePath: "/bin/true"}, http: srv.Client(),
 		nodeID: "old-node", token: "mcn_old", updateTried: map[string]time.Time{}}
 	b, _ := json.Marshal(credentials{Server: srv.URL, NodeID: "new-node", Token: "mcn_new"})
 	os.WriteFile(filepath.Join(dir, "credentials.json"), b, 0o600)

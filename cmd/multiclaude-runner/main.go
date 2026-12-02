@@ -37,9 +37,9 @@ func usage() {
 Usage:
   multiclaude-runner enroll --server https://host --token mcj_…  register this machine once (stores credentials)
   multiclaude-runner run    [--server URL] [options]             run the daemon (server taken from credentials)
-  multiclaude-runner doctor [--server URL] [options]             show detected hardware/claude and exit
+  multiclaude-runner doctor [--server URL] [options]             show detected hardware/agent CLIs and exit
   multiclaude-runner artifact put|get|ls|rm …                    the project's artifact store (see: artifact help)
-  multiclaude-runner mcp    --server URL --run ID                (internal) MCP bridge used by Claude Code
+  multiclaude-runner mcp    --server URL --run ID                (internal) MCP bridge used by the agent CLIs
 
 Options for run/doctor:
 `, proto.Version)
@@ -59,11 +59,12 @@ func main() {
 	name := fs.String("name", env("MC_NAME", ""), "machine name (default: hostname)")
 	roles := fs.String("roles", env("MC_ROLES", "worker,reviewer"), "comma separated roles: worker,reviewer")
 	caps := fs.String("caps", env("MC_CAPS", ""), "extra capability tags, comma separated (e.g. unity,staging-db)")
-	conc := fs.Int("concurrency", 2, "max parallel Claude Code sessions on this machine")
+	conc := fs.Int("concurrency", 2, "max parallel agent sessions on this machine")
 	claude := fs.String("claude", env("MC_CLAUDE", ""), "path to the claude CLI (default: auto-detect)")
 	workdir := fs.String("workdir", env("MC_WORKDIR", ""), "work directory (default ~/.multiclaude)")
 	perm := fs.String("permission-mode", env("MC_PERMISSION_MODE", "bypassPermissions"), "Claude Code --permission-mode")
 	extra := fs.String("claude-args", env("MC_CLAUDE_ARGS", ""), "extra arguments passed to claude (space separated)")
+	maxWait := fs.Int("max-wait", 1800, "seconds one tool call may block (mcp subcommand)")
 	run := fs.String("run", "", "run id (mcp subcommand)")
 	token := fs.String("token", env("MC_JOIN_TOKEN", ""), "join token for enrolling this machine (Machines → Add a machine)")
 	fs.Usage = func() { usage(); fs.PrintDefaults() }
@@ -76,7 +77,7 @@ func main() {
 	}
 	switch sub {
 	case "mcp":
-		if err := runner.ServeMCP(*server, *run, os.Stdin, os.Stdout); err != nil {
+		if err := runner.ServeMCP(*server, *run, *maxWait, os.Stdin, os.Stdout); err != nil {
 			os.Exit(1)
 		}
 	case "enroll":

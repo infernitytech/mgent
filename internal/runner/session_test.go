@@ -27,11 +27,12 @@ echo '{"type":"system","subtype":"status"}'
 cat >/dev/null   # waits until stdin is closed, like claude -p --input-format stream-json
 `), 0o755)
 
-	r := &Runner{cfg: Config{WorkDir: dir, ClaudePath: fake, PermissionMode: "default"}, self: "/bin/true"}
+	r := &Runner{cfg: Config{WorkDir: dir, ClaudePath: fake, PermissionMode: "default"}, self: "/bin/true", tools: newToolbox()}
+	r.tools.info["claude"] = proto.BackendInfo{ID: "claude", Path: fake}
 	s := newSession(r, &proto.Assignment{RunID: "t1"})
 	s.dir = dir
 	done := make(chan error, 1)
-	go func() { done <- s.runClaude([]string{"task", "a message injected mid-turn"}) }()
+	go func() { done <- s.backend.run(s, []string{"task", "a message injected mid-turn"}) }()
 	select {
 	case err := <-done:
 		if err != nil {

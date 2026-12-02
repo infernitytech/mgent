@@ -132,7 +132,7 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	// A single connection serialises writes and makes claim transactions trivially atomic.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + authSchema + repoSchema + questionSchema + agentCallSchema + artifactSchema + assistantSchema); err != nil {
+	if _, err := db.Exec(schema + authSchema + repoSchema + questionSchema + agentCallSchema + artifactSchema + assistantSchema + ghSchema); err != nil {
 		return nil, err
 	}
 	// Additive migrations for databases created by older versions.
@@ -148,6 +148,10 @@ func openDB(path string) (*sql.DB, error) {
 		`ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE issues ADD COLUMN stopped INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE nodes ADD COLUMN workspace_dir TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE nodes ADD COLUMN backends TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE nodes ADD COLUMN backend_cfg TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE projects ADD COLUMN review_model TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN backend TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN max_runs INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
@@ -196,15 +200,16 @@ type Project struct {
 	Dispatch      bool           `json:"dispatch"`
 	CreatedAt     int64          `json:"created_at"`
 	Counts        map[string]int `json:"counts"`
-	Model         string         `json:"model"`    // default model for the project's sessions ("" = machine default)
-	MaxRuns       int            `json:"max_runs"` // work + review sessions at a time, over all machines (0 = unlimited)
+	Model         string         `json:"model"`        // agent spec for the project's sessions, see parseAgents ("" = the machine decides)
+	ReviewModel   string         `json:"review_model"` // agent spec for reviews ("" = same as Model)
+	MaxRuns       int            `json:"max_runs"`     // work + review sessions at a time, over all machines (0 = unlimited)
 }
 
-const projectCols = `id,slug,name,description,default_branch,review_mode,instructions,dispatch,created_at,model,max_runs`
+const projectCols = `id,slug,name,description,default_branch,review_mode,instructions,dispatch,created_at,model,max_runs,review_model`
 
 func scanProject(r interface{ Scan(...any) error }) (*Project, error) {
 	p := &Project{}
-	err := r.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.DefaultBranch, &p.ReviewMode, &p.Instructions, &p.Dispatch, &p.CreatedAt, &p.Model, &p.MaxRuns)
+	err := r.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.DefaultBranch, &p.ReviewMode, &p.Instructions, &p.Dispatch, &p.CreatedAt, &p.Model, &p.MaxRuns, &p.ReviewModel)
 	return p, err
 }
 
@@ -221,7 +226,7 @@ type Issue struct {
 	DependsOn []int    `json:"depends_on"`
 	Assignee  string   `json:"assignee"`
 	RunID     string   `json:"run_id"`
-	Model     string   `json:"model"` // model for sessions on this issue ("" = project/machine default)
+	Model     string   `json:"model"` // agent spec for sessions on this issue ("" = the project's)
 	// OpenQuestions counts unanswered ask_human questions (filled for board/detail views).
 	OpenQuestions int `json:"open_questions,omitempty"`
 	// NoMachine: no worker assigned to the project can ever satisfy "requires" (board/list views).
@@ -236,6 +241,8 @@ type Issue struct {
 	Sort      float64   `json:"sort"`
 	Comments  []Comment `json:"comments"`
 	Runs      []Run     `json:"runs"`
+
+	GitHub *GitHubInfo `json:"github,omitempty"` // the GitHub issue it is synced with (board/list/detail views)
 }
 
 const issueCols = `id,project_id,number,title,body,status,priority,labels,requires,depends_on,assignee,run_id,attempts,branch,created_by,created_at,updated_at,sort,model`
@@ -279,6 +286,8 @@ type Node struct {
 	UpdatingTo    string          `json:"updating_to,omitempty"` // runner waits for its sessions to end, then updates
 	RunnerVersion string          `json:"runner_version"`
 	SelfUpdate    *bool           `json:"self_update,omitempty"` // live: the runner follows server updates by itself (nil = not reported yet)
+	ClaudeLogin   bool            `json:"claude_login"`          // live: the runner can sign in from the web UI
+	Backends      []NodeBackend   `json:"backends"`              // the agent CLIs of this machine
 	Model         string          `json:"model"`
 	LastSeen      int64           `json:"last_seen"`
 	RegisteredAt  int64           `json:"registered_at"`
@@ -312,13 +321,14 @@ func (n *Node) HasRole(r string) bool {
 	return false
 }
 
-const nodeCols = `id,name,hardware,caps,roles,max_conc,extra_caps,disabled_caps,override_roles,override_conc,paused,claude_path,claude_version,claude_auth,claude_account,runner_version,model,last_seen,registered_at,workspace_dir`
+const nodeCols = `id,name,hardware,caps,roles,max_conc,extra_caps,disabled_caps,override_roles,override_conc,paused,claude_path,claude_version,claude_auth,claude_account,runner_version,model,last_seen,registered_at,workspace_dir,backends,backend_cfg`
 
 func scanNode(r interface{ Scan(...any) error }) (*Node, error) {
 	n := &Node{}
-	var hw, caps, roles, extra, disabled string
+	var hw, caps, roles, extra, disabled, backends, backendCfg string
 	err := r.Scan(&n.ID, &n.Name, &hw, &caps, &roles, &n.ReportedConc, &extra, &disabled, &n.OverrideRoles, &n.OverrideConc, &n.Paused,
-		&n.ClaudePath, &n.ClaudeVersion, &n.ClaudeAuth, &n.ClaudeAccount, &n.RunnerVersion, &n.Model, &n.LastSeen, &n.RegisteredAt, &n.WorkspaceDir)
+		&n.ClaudePath, &n.ClaudeVersion, &n.ClaudeAuth, &n.ClaudeAccount, &n.RunnerVersion, &n.Model, &n.LastSeen, &n.RegisteredAt, &n.WorkspaceDir, &backends, &backendCfg)
+	n.Backends = backendsFor(n, backends, backendCfg)
 	n.Hardware = json.RawMessage(hw)
 	n.Caps, n.ReportedRoles, n.ExtraCaps, n.DisabledCaps = parseStrs(caps), parseStrs(roles), parseStrs(extra), nz(parseStrs(disabled))
 	n.Roles = n.ReportedRoles
@@ -356,10 +366,11 @@ type Run struct {
 	Activity    *Activity `json:"activity,omitempty"` // live, in-memory (running runs only)
 	GPUs        []int     `json:"gpus"`               // GPU numbers reserved for this run
 	Model       string    `json:"model"`              // the model the session actually runs (from its init event)
+	Backend     string    `json:"backend"`            // agent CLI it runs on ("" = claude)
 	Stopping    bool      `json:"stopping,omitempty"` // still running, but its issue has moved on: being cancelled
 }
 
-const runSelect = `SELECT r.id,r.project_id,r.issue_id,r.node_id,r.kind,r.status,r.prompt,r.started_at,r.ended_at,r.session_id,r.cost_usd,r.result,r.error,r.completed,r.verdict,r.gpus,r.model,
+const runSelect = `SELECT r.id,r.project_id,r.issue_id,r.node_id,r.kind,r.status,r.prompt,r.started_at,r.ended_at,r.session_id,r.cost_usd,r.result,r.error,r.completed,r.verdict,r.gpus,r.model,r.backend,
  COALESCE(n.name,''),COALESCE(i.number,0),COALESCE(i.title,''),COALESCE(p.slug,'')
  FROM runs r LEFT JOIN nodes n ON n.id=r.node_id LEFT JOIN issues i ON i.id=r.issue_id LEFT JOIN projects p ON p.id=r.project_id `
 
@@ -367,7 +378,7 @@ func scanRun(r interface{ Scan(...any) error }) (*Run, error) {
 	x := &Run{}
 	var gpus string
 	err := r.Scan(&x.ID, &x.ProjectID, &x.IssueID, &x.NodeID, &x.Kind, &x.Status, &x.Prompt, &x.StartedAt, &x.EndedAt, &x.SessionID,
-		&x.CostUSD, &x.Result, &x.Error, &x.Completed, &x.Verdict, &gpus, &x.Model, &x.NodeName, &x.IssueNumber, &x.IssueTitle, &x.ProjectSlug)
+		&x.CostUSD, &x.Result, &x.Error, &x.Completed, &x.Verdict, &gpus, &x.Model, &x.Backend, &x.NodeName, &x.IssueNumber, &x.IssueTitle, &x.ProjectSlug)
 	json.Unmarshal([]byte(gpus), &x.GPUs)
 	return x, err
 }

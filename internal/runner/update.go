@@ -29,6 +29,10 @@ func (r *Runner) maybeSelfUpdate(serverVersion string) {
 		return // last attempt failed; work normally and retry later
 	}
 	r.mu.Lock()
+	if r.login != nil { // restarting now would abort the sign-in; it ends within loginTimeout
+		r.mu.Unlock()
+		return
+	}
 	busy := len(r.sessions) + len(r.finishing)
 	r.mu.Unlock()
 	if busy > 0 {

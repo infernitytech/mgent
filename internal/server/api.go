@@ -184,7 +184,7 @@ func (s *Server) apiProject(w http.ResponseWriter, r *http.Request) {
 	if nodes == nil {
 		nodes = []string{}
 	}
-	writeJSON(w, map[string]any{"project": p, "nodes": nodes, "clone_url": baseURL(r) + "/git/" + p.Slug + ".git"})
+	writeJSON(w, map[string]any{"project": p, "nodes": nodes, "clone_url": baseURL(r) + "/git/" + p.Slug + ".git", "github": len(s.ghSources(p)) > 0})
 }
 
 func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
@@ -199,6 +199,7 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 		Instructions *string `json:"instructions"`
 		Dispatch     *bool   `json:"dispatch"`
 		Model        *string `json:"model"`
+		ReviewModel  *string `json:"review_model"`
 		MaxRuns      *int    `json:"max_runs"`
 	}
 	if err := readJSON(r, &in); err != nil {
@@ -223,11 +224,14 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if in.Model != nil {
 		p.Model = strings.TrimSpace(*in.Model)
 	}
+	if in.ReviewModel != nil {
+		p.ReviewModel = strings.TrimSpace(*in.ReviewModel)
+	}
 	if in.MaxRuns != nil {
 		p.MaxRuns = max(0, *in.MaxRuns)
 	}
-	s.db.Exec(`UPDATE projects SET name=?,description=?,review_mode=?,instructions=?,dispatch=?,model=?,max_runs=? WHERE id=?`,
-		p.Name, p.Description, p.ReviewMode, p.Instructions, p.Dispatch, p.Model, p.MaxRuns, p.ID)
+	s.db.Exec(`UPDATE projects SET name=?,description=?,review_mode=?,instructions=?,dispatch=?,model=?,max_runs=?,review_model=? WHERE id=?`,
+		p.Name, p.Description, p.ReviewMode, p.Instructions, p.Dispatch, p.Model, p.MaxRuns, p.ReviewModel, p.ID)
 	s.emit(event{Type: "projects"})
 	s.workAvailable()
 	writeJSON(w, p)
@@ -328,6 +332,9 @@ func (s *Server) apiDeleteProject(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 	}
 	for _, q := range []string{
+		`DELETE FROM gh_comments WHERE link_id IN (SELECT id FROM gh_links WHERE project_id=?)`,
+		`DELETE FROM gh_outbox WHERE link_id IN (SELECT id FROM gh_links WHERE project_id=?)`,
+		`DELETE FROM gh_links WHERE project_id=?`, `DELETE FROM gh_cursors WHERE project_id=?`,
 		`DELETE FROM comments WHERE issue_id IN (SELECT id FROM issues WHERE project_id=?)`,
 		`DELETE FROM run_events WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)`,
 		`DELETE FROM runs WHERE project_id=?`, `DELETE FROM issues WHERE project_id=?`,
@@ -376,6 +383,7 @@ func (s *Server) apiIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		s.markNoMachine(p.ID, items)
 		s.markWaiting(p, items)
+		s.markGitHub(p.ID, items)
 		writeJSON(w, map[string]any{"items": items, "total": total})
 		return
 	}
@@ -406,11 +414,12 @@ func (s *Server) apiCreateIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiIssue(w http.ResponseWriter, r *http.Request) {
-	_, i := s.issueFromReq(w, r)
+	p, i := s.issueFromReq(w, r)
 	if i == nil {
 		return
 	}
 	s.loadIssueDetail(i)
+	s.ghDetail(p, i)
 	i.OpenQuestions = s.openQuestionsByIssue(i.ProjectID)[i.ID]
 	writeJSON(w, i)
 }
@@ -441,6 +450,7 @@ func (s *Server) apiDeleteIssue(w http.ResponseWriter, r *http.Request) {
 	s.cancelIssueRun(i)
 	s.db.Exec(`DELETE FROM comments WHERE issue_id=?`, i.ID)
 	s.db.Exec(`DELETE FROM issues WHERE id=?`, i.ID)
+	s.ghUnlink(i.ID)
 	s.issueChanged(p.ID)
 	w.WriteHeader(204)
 }
@@ -451,13 +461,17 @@ func (s *Server) apiComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Body string `json:"body"`
+		Body   string `json:"body"`
+		GitHub bool   `json:"github"` // also post it on the linked GitHub issue
 	}
 	if err := readJSON(r, &in); err != nil || strings.TrimSpace(in.Body) == "" {
 		httpErr(w, 400, "body required")
 		return
 	}
-	s.addComment(i.ID, "human", in.Body)
+	cid := s.addComment(i.ID, "human", in.Body)
+	if in.GitHub {
+		s.ghQueueComment(i.ID, cid, in.Body)
+	}
 	// If an agent is working on it right now, tell it.
 	if i.RunID != "" {
 		if run, err := s.runByID(i.RunID); err == nil && run.Status == "running" {
@@ -675,16 +689,25 @@ func (s *Server) apiRunMessage(w http.ResponseWriter, r *http.Request) {
 			httpErr(w, 409, "run has ended and its machine is offline")
 			return
 		}
+		backend := firstNonEmpty(run.Backend, "claude") // only it knows the conversation
+		agent, ok := chooseAgent(n, agentSpec("chat", p, nil), backend)
+		if !ok || agent.Backend != backend { // the project moved on to another one
+			agent, ok = chooseAgent(n, backend, "")
+		}
+		if !ok {
+			httpErr(w, 409, backendLabels[backend]+", which this session ran on, is not available on the machine (Machines page)")
+			return
+		}
 		id := newID()
-		a := s.buildAssignment(id, "chat", p, nil, n, chatPrompt("human", in.Body))
+		a := s.buildAssignment(id, "chat", p, nil, n, agent, chatPrompt("human", in.Body))
 		s.gpuSetup(a, n, nil, false)
-		a.ResumeSession = run.SessionID
+		resume(a, sessionRef(run.Backend, run.SessionID))
 		if run.IssueID != nil {
 			if i, err := s.issueByID(*run.IssueID); err == nil {
 				a.Branch = i.Branch
 			}
 		}
-		s.insertRun(id, p.ID, run.IssueID, n.ID, "chat", a.Prompt, nil)
+		s.insertRun(id, p.ID, run.IssueID, n.ID, "chat", a, nil)
 		s.db.Exec(`UPDATE runs SET kind='chat' WHERE id=?`, id)
 		s.expectReply(id)
 		s.enqueue(n.ID, proto.Command{Type: "assign", Assignment: a})
@@ -714,12 +737,18 @@ func (s *Server) apiRunRestart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Model = strings.TrimSpace(in.Model)
+	if run.Kind == "review" {
+		if p, err := s.projectByID(run.ProjectID); err == nil && p.ReviewModel != "" {
+			httpErr(w, 409, "this project's reviews run on "+p.ReviewModel+" — change that in the project settings")
+			return
+		}
+	}
 	s.db.Exec(`UPDATE issues SET model=? WHERE id=?`, in.Model, *run.IssueID)
 	who := "human"
 	if u := userFrom(r); u != nil {
 		who = u.Username
 	}
-	s.addComment(*run.IssueID, who, fmt.Sprintf("🔄 Restarting the agent with model %s (was %s). Work so far stays on the branch.", firstNonEmpty(in.Model, "default"), firstNonEmpty(run.Model, "default")))
+	s.addComment(*run.IssueID, who, fmt.Sprintf("🔄 Restarting the agent with %s (was %s). Work so far stays on the branch.", firstNonEmpty(in.Model, "default"), firstNonEmpty(run.Model, "default")))
 	n, err := s.node(run.NodeID)
 	if err != nil || !n.Online {
 		s.finishRun(run.ID, proto.RunFinish{Status: "cancelled", Error: "restarted with another model"})
@@ -775,10 +804,21 @@ func (s *Server) apiUpdateNode(w http.ResponseWriter, r *http.Request) {
 		Model        *string   `json:"model"`
 		Name         *string   `json:"name"`
 		WorkspaceDir *string   `json:"workspace_dir"` // "" = use the server-wide default
+		Backends     map[string]struct {
+			Enabled  *bool `json:"enabled"`
+			Existing *bool `json:"existing"`
+		} `json:"backends"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpErr(w, 400, err.Error())
 		return
+	}
+	for id, b := range in.Backends {
+		if !isBackend(id) {
+			httpErr(w, 400, "unknown agent CLI "+id)
+			return
+		}
+		s.setNodeBackend(n, id, b.Enabled, b.Existing)
 	}
 	if in.Paused != nil {
 		s.db.Exec(`UPDATE nodes SET paused=? WHERE id=?`, *in.Paused, n.ID)
@@ -833,6 +873,7 @@ func (s *Server) apiDeleteNode(w http.ResponseWriter, r *http.Request) {
 	s.db.Exec(`DELETE FROM chat_sessions WHERE node_id=?`, id)
 	s.db.Exec(`UPDATE assistants SET node_id='', session_id='' WHERE node_id=?`, id)
 	s.db.Exec(`DELETE FROM nodes WHERE id=?`, id)
+	s.abortLogin(id, "machine removed")
 	s.emit(event{Type: "nodes"})
 	w.WriteHeader(204)
 }

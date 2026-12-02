@@ -1,13 +1,11 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -20,16 +18,17 @@ import (
 	"multiclaude/internal/proto"
 )
 
-// session is one assignment: workspace preparation, one or more Claude Code
-// processes (stream-json in/out) and the final push.
+// session is one assignment: workspace preparation, one or more agent
+// processes (driven by a backend) and the final push.
 type session struct {
-	r *Runner
-	a *proto.Assignment
+	r       *Runner
+	a       *proto.Assignment
+	backend backend
 
 	mu        sync.Mutex
-	stdin     io.WriteCloser
-	pending   int      // user messages sent that have no result yet
-	leftover  []string // messages that arrived after stdin was closed
+	input     func(text string) error // hands a message to the running agent (called with mu held); nil: takes no more
+	pending   int                     // user messages sent that have no result yet
+	leftover  []string                // messages that arrived when the agent took no more
 	cancelled bool
 	proc      *exec.Cmd
 
@@ -45,7 +44,11 @@ type session struct {
 }
 
 func newSession(r *Runner, a *proto.Assignment) *session {
-	return &session{r: r, a: a, events: make(chan proto.RunEvent, 4096), sessionID: a.ResumeSession}
+	b := backends[a.Backend]
+	if b == nil {
+		b = claudeBackend{}
+	}
+	return &session{r: r, a: a, backend: b, events: make(chan proto.RunEvent, 4096), sessionID: a.ResumeSession}
 }
 
 func (s *session) emit(typ string, data any) {
@@ -217,7 +220,7 @@ func (s *session) prepareRepo(rp wsRepo) error {
 	if name == "" {
 		name, _ = os.Hostname()
 	}
-	g("config", "user.name", name+" (Claude via MultiClaude)")
+	g("config", "user.name", name+" ("+tools[s.backend.id()].label+" via MultiClaude)")
 	g("config", "user.email", strings.ReplaceAll(strings.ToLower(name), " ", "-")+"@multiclaude.local")
 	if _, err := g("fetch", "origin", "--prune"); err != nil {
 		return err
@@ -340,7 +343,7 @@ func (s *session) run() proto.RunFinish {
 		s.dir = s.r.acquireWorkspace(root, wsKey)
 	}
 	defer s.r.releaseWorkspace(s.dir)
-	s.info("starting %s run in project %s", s.a.Kind, s.a.ProjectSlug)
+	s.info("starting %s run on %s in project %s", s.a.Kind, s.backend.id(), s.a.ProjectSlug)
 
 	if err := s.prepare(); err != nil {
 		s.info("workspace preparation failed: %v", err)
@@ -350,12 +353,12 @@ func (s *session) run() proto.RunFinish {
 	messages := []string{s.a.Prompt}
 	var runErr error
 	for len(messages) > 0 && !s.isCancelled() {
-		runErr = s.runClaude(messages)
+		runErr = s.backend.run(s, messages)
 		if runErr != nil && s.a.ResumeSession != "" && s.result == "" && !s.isCancelled() {
 			// The session lives in another workspace dir (or expired): start fresh.
 			s.info("resuming session %s failed, starting a new session", s.a.ResumeSession)
 			s.a.ResumeSession, s.sessionID = "", ""
-			runErr = s.runClaude(messages)
+			runErr = s.backend.run(s, messages)
 		}
 		s.mu.Lock()
 		messages = s.leftover
@@ -401,25 +404,15 @@ func (s *session) isCancelled() bool {
 	return s.cancelled
 }
 
-func userLine(text string) []byte {
-	b, _ := json.Marshal(map[string]any{
-		"type":    "user",
-		"message": map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": text}}},
-	})
-	return append(b, '\n')
-}
-
-// sendUser injects a message into the live Claude session, or queues it for a
+// sendUser injects a message into the live agent session, or queues it for a
 // resumed session if the current process is already winding down.
 func (s *session) sendUser(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.emit("human", map[string]string{"type": "human", "text": text})
-	if s.stdin != nil {
-		if _, err := s.stdin.Write(userLine(text)); err == nil {
-			s.pending++
-			return
-		}
+	if s.input != nil && s.input(text) == nil {
+		s.pending++
+		return
 	}
 	s.leftover = append(s.leftover, text)
 }
@@ -436,167 +429,6 @@ func (s *session) cancel() {
 			syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
 		}()
 	}
-}
-
-// idleClose: after a result with messages still nominally pending, stdin is
-// closed once output has been quiet this long.
-var idleClose = 20 * time.Second
-
-func (s *session) runClaude(messages []string) error {
-	mcpCfg := map[string]any{"mcpServers": map[string]any{
-		"multiclaude": map[string]any{
-			"type":    "stdio",
-			"command": s.r.self,
-			"args":    []string{"mcp", "--server", s.r.cfg.Server, "--run", s.a.RunID},
-			"env":     map[string]string{"MC_TOKEN": s.r.token},
-		},
-	}}
-	mcpPath := filepath.Join(s.r.cfg.WorkDir, "mcp", s.a.RunID+".json")
-	os.MkdirAll(filepath.Dir(mcpPath), 0o755)
-	b, _ := json.Marshal(mcpCfg)
-	os.WriteFile(mcpPath, b, 0o600)
-	defer os.Remove(mcpPath)
-
-	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", s.r.cfg.PermissionMode,
-		"--mcp-config", mcpPath,
-		"--append-system-prompt", s.a.SystemPrompt + s.environmentPrompt()}
-	if s.sessionID != "" {
-		args = append(args, "--resume", s.sessionID)
-	}
-	if s.a.Model != "" {
-		args = append(args, "--model", s.a.Model)
-	}
-	args = append(args, s.r.cfg.ExtraArgs...)
-
-	cmd := exec.Command(s.r.cfg.ClaudePath, args...)
-	cmd.Dir = s.dir
-	cmd.Env = append(os.Environ(),
-		"MULTICLAUDE_RUN_ID="+s.a.RunID,
-		"MULTICLAUDE_SERVER="+s.r.cfg.Server,
-		"MULTICLAUDE_PROJECT="+s.a.ProjectSlug,
-	)
-	// The artifact CLI (`multiclaude artifact …`) authenticates with the machine token.
-	cmd.Env = append(cmd.Env, "MC_TOKEN="+s.r.token,
-		"PATH="+filepath.Join(s.r.cfg.WorkDir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if os.Getenv("MCP_TOOL_TIMEOUT") == "" {
-		cmd.Env = append(cmd.Env, "MCP_TOOL_TIMEOUT=1980000") // ask_human waits up to 30 min
-	}
-	cmd.Env = append(cmd.Env, s.r.gitEnv()...) // git push/pull from the agent's shell is authenticated
-	for k, v := range s.a.Env {                // e.g. CUDA_VISIBLE_DEVICES: only this session's GPUs
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	s.stderr.Reset()
-	cmd.Stderr = &limitedBuf{buf: &s.stderr, max: 64 << 10}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting claude: %w", err)
-	}
-	protectFromOOM(cmd.Process.Pid) // the agent and what it starts die before the runner does
-	s.mu.Lock()
-	s.proc = cmd
-	if s.cancelled { // cancelled while claude was starting
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	}
-	s.stdin = stdin
-	s.pending = 0
-	for _, m := range messages {
-		if _, err := stdin.Write(userLine(m)); err == nil {
-			s.pending++
-		}
-	}
-	s.mu.Unlock()
-
-	closeStdin := func() {
-		s.mu.Lock()
-		if s.stdin != nil {
-			s.stdin.Close() // no more input: claude finishes queued work and exits
-			s.stdin = nil
-		}
-		s.mu.Unlock()
-	}
-	// Claude may fold a message injected mid-turn into the running turn, so
-	// "one result per message" doesn't always hold. After a result with
-	// messages still nominally pending, close stdin once output goes quiet.
-	// The quiet timer is re-armed on every line after a result until a new
-	// turn starts; otherwise trailing output (system/status events) would
-	// cancel it for good and the session would sit at "turn finished" forever.
-	var idle *time.Timer
-	afterResult := false
-	defer func() {
-		if idle != nil {
-			idle.Stop()
-		}
-	}()
-
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		if idle != nil {
-			idle.Stop()
-			idle = nil
-		}
-		var ev struct {
-			Type      string  `json:"type"`
-			Subtype   string  `json:"subtype"`
-			SessionID string  `json:"session_id"`
-			Result    string  `json:"result"`
-			IsError   bool    `json:"is_error"`
-			Cost      float64 `json:"total_cost_usd"`
-		}
-		if json.Unmarshal(line, &ev) != nil {
-			s.emit("raw", map[string]string{"type": "raw", "text": string(line)})
-			continue
-		}
-		if ev.SessionID != "" {
-			s.sessionID = ev.SessionID
-		}
-		s.emit(ev.Type, json.RawMessage(append([]byte{}, line...)))
-		if ev.Type == "result" {
-			s.result, s.isError = ev.Result, ev.IsError
-			s.cost += ev.Cost
-			s.mu.Lock()
-			s.pending--
-			done := s.pending <= 0
-			s.mu.Unlock()
-			if done {
-				closeStdin()
-			} else {
-				afterResult = true
-				idle = time.AfterFunc(idleClose, closeStdin)
-			}
-		} else if afterResult {
-			if ev.Type == "assistant" {
-				afterResult = false // a new turn is running; its result decides
-			} else {
-				idle = time.AfterFunc(idleClose, closeStdin)
-			}
-		}
-	}
-	err = cmd.Wait()
-	s.mu.Lock()
-	if s.stdin != nil {
-		s.stdin.Close()
-		s.stdin = nil
-	}
-	s.proc = nil
-	s.mu.Unlock()
-	if err != nil && !s.isCancelled() {
-		return fmt.Errorf("claude exited: %v", err)
-	}
-	return nil
 }
 
 type limitedBuf struct {

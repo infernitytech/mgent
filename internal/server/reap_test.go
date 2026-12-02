@@ -1,6 +1,7 @@
 package server
 
 import (
+	"multiclaude/internal/proto"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ func TestReapReleasesRunsOfVanishedMachines(t *testing.T) {
 	s.db.QueryRow(`SELECT id FROM projects WHERE slug='p'`).Scan(&pid)
 	mustExec(`INSERT INTO issues(project_id,number,title,body,status,priority,run_id,created_at,updated_at) VALUES(?,15,'t','','review',2,'r-ghost',?,?)`, pid, now(), now())
 	s.db.QueryRow(`SELECT id FROM issues WHERE number=15`).Scan(&iid)
-	s.insertRun("r-ghost", pid, &iid, "node-that-is-gone", "review", "", nil)
+	s.insertRun("r-ghost", pid, &iid, "node-that-is-gone", "review", &proto.Assignment{}, nil)
 
 	p, _ := s.projectByID(pid)
 	i, _ := s.issueByID(iid)
