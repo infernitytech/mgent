@@ -193,14 +193,15 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name         *string `json:"name"`
-		Description  *string `json:"description"`
-		ReviewMode   *string `json:"review_mode"`
-		Instructions *string `json:"instructions"`
-		Dispatch     *bool   `json:"dispatch"`
-		Model        *string `json:"model"`
-		ReviewModel  *string `json:"review_model"`
-		MaxRuns      *int    `json:"max_runs"`
+		Name         *string           `json:"name"`
+		Description  *string           `json:"description"`
+		ReviewMode   *string           `json:"review_mode"`
+		Instructions *string           `json:"instructions"`
+		Dispatch     *bool             `json:"dispatch"`
+		Model        *string           `json:"model"`
+		ReviewModel  *string           `json:"review_model"`
+		AgentModels  map[string]string `json:"agent_models"`
+		MaxRuns      *int              `json:"max_runs"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpErr(w, 400, err.Error())
@@ -230,8 +231,16 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if in.MaxRuns != nil {
 		p.MaxRuns = max(0, *in.MaxRuns)
 	}
-	s.db.Exec(`UPDATE projects SET name=?,description=?,review_mode=?,instructions=?,dispatch=?,model=?,max_runs=?,review_model=? WHERE id=?`,
-		p.Name, p.Description, p.ReviewMode, p.Instructions, p.Dispatch, p.Model, p.MaxRuns, p.ReviewModel, p.ID)
+	if in.AgentModels != nil {
+		m, err := cleanModels(in.AgentModels)
+		if err != nil {
+			httpErr(w, 400, err.Error())
+			return
+		}
+		p.AgentModels = m
+	}
+	s.db.Exec(`UPDATE projects SET name=?,description=?,review_mode=?,instructions=?,dispatch=?,model=?,max_runs=?,review_model=?,agent_models=? WHERE id=?`,
+		p.Name, p.Description, p.ReviewMode, p.Instructions, p.Dispatch, p.Model, p.MaxRuns, p.ReviewModel, jsonStr(p.AgentModels), p.ID)
 	s.emit(event{Type: "projects"})
 	s.workAvailable()
 	writeJSON(w, p)

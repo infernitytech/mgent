@@ -263,7 +263,7 @@ func (s *Server) buildAssignment(runID, kind string, p *Project, i *Issue, n *No
 		Branch:       p.DefaultBranch,
 		SystemPrompt: s.systemPrompt(runID, p, n, agent.Backend),
 		Backend:      agent.Backend,
-		Model:        agent.Model,
+		Model:        s.modelFor(n, p, agent),
 		// machine override > server-wide default > the runner's own default
 		WorkspaceRoot: firstNonEmpty(n.WorkspaceDir, s.setting("workspace_dir")),
 	}

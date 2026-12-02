@@ -152,6 +152,7 @@ func openDB(path string) (*sql.DB, error) {
 		`ALTER TABLE nodes ADD COLUMN backend_cfg TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN review_model TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN backend TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE projects ADD COLUMN agent_models TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN max_runs INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
@@ -190,26 +191,29 @@ func parseInts(s string) []int {
 // ---- model types -------------------------------------------------------
 
 type Project struct {
-	ID            int64          `json:"id"`
-	Slug          string         `json:"slug"`
-	Name          string         `json:"name"`
-	Description   string         `json:"description"`
-	DefaultBranch string         `json:"default_branch"`
-	ReviewMode    string         `json:"review_mode"` // agent | human | none
-	Instructions  string         `json:"instructions"`
-	Dispatch      bool           `json:"dispatch"`
-	CreatedAt     int64          `json:"created_at"`
-	Counts        map[string]int `json:"counts"`
-	Model         string         `json:"model"`        // agent spec for the project's sessions, see parseAgents ("" = the machine decides)
-	ReviewModel   string         `json:"review_model"` // agent spec for reviews ("" = same as Model)
-	MaxRuns       int            `json:"max_runs"`     // work + review sessions at a time, over all machines (0 = unlimited)
+	ID            int64             `json:"id"`
+	Slug          string            `json:"slug"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	DefaultBranch string            `json:"default_branch"`
+	ReviewMode    string            `json:"review_mode"` // agent | human | none
+	Instructions  string            `json:"instructions"`
+	Dispatch      bool              `json:"dispatch"`
+	CreatedAt     int64             `json:"created_at"`
+	Counts        map[string]int    `json:"counts"`
+	Model         string            `json:"model"`        // agent spec for the project's sessions, see parseAgents ("" = the machine decides)
+	ReviewModel   string            `json:"review_model"` // agent spec for reviews ("" = same as Model)
+	AgentModels   map[string]string `json:"agent_models"` // backend → model when nothing more specific says
+	MaxRuns       int               `json:"max_runs"`     // work + review sessions at a time, over all machines (0 = unlimited)
 }
 
-const projectCols = `id,slug,name,description,default_branch,review_mode,instructions,dispatch,created_at,model,max_runs,review_model`
+const projectCols = `id,slug,name,description,default_branch,review_mode,instructions,dispatch,created_at,model,max_runs,review_model,agent_models`
 
 func scanProject(r interface{ Scan(...any) error }) (*Project, error) {
 	p := &Project{}
-	err := r.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.DefaultBranch, &p.ReviewMode, &p.Instructions, &p.Dispatch, &p.CreatedAt, &p.Model, &p.MaxRuns, &p.ReviewModel)
+	var agentModels string
+	err := r.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.DefaultBranch, &p.ReviewMode, &p.Instructions, &p.Dispatch, &p.CreatedAt, &p.Model, &p.MaxRuns, &p.ReviewModel, &agentModels)
+	p.AgentModels = modelMap(agentModels)
 	return p, err
 }
 

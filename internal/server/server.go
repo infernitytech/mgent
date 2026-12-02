@@ -290,6 +290,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/nodes/{id}/login/{backend}/code", s.apiLoginCode)
 	m.HandleFunc("GET /api/settings/tools", s.apiToolVersions)
 	m.HandleFunc("PUT /api/settings/tools", s.apiToolVersions)
+	m.HandleFunc("PUT /api/settings/agent-models", s.apiAgentModels)
 	m.HandleFunc("GET /api/runs/{id}", s.apiRun)
 	m.HandleFunc("GET /api/runs/{id}/events", s.apiRunEvents)
 	m.HandleFunc("POST /api/runs/{id}/message", s.apiRunMessage)

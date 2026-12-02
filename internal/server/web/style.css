@@ -69,8 +69,9 @@ input[type=text], input[type=number], input[type=password], input:not([type]), s
 }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 textarea { resize: vertical; min-height: 70px; }
-label.field { display: block; margin-bottom: 12px; }
-label.field > span { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.field { display: block; margin-bottom: 12px; }
+.field > span { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.field > span.hint { font-weight: 400; margin: 4px 0 0; }
 .hint { font-size: 12px; color: var(--muted); }
 .row { display: flex; gap: 10px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
@@ -332,3 +333,7 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border2
 
 .agent-row { padding: 3px 0; }
 .agent-row + .agent-row { border-top: 1px solid var(--border); }
+.spec-ed { display: flex; flex-direction: column; gap: 6px; }
+.spec-ed select, .model-pick select { width: auto; max-width: 320px; }
+.agent-models { display: grid; grid-template-columns: max-content max-content 1fr; gap: 6px 12px; align-items: center; }
+.field .agent-models { grid-template-columns: max-content 1fr; }

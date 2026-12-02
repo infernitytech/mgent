@@ -112,6 +112,16 @@ type BackendInfo struct {
 	AuthText    string `json:"auth_text,omitempty"`
 	Account     string `json:"account,omitempty"`
 	Error       string `json:"error,omitempty"` // why it could not be installed
+	// Models the CLI offers with its current login (nil: not known).
+	Models []ModelInfo `json:"models,omitempty"`
+}
+
+// ModelInfo is a model an agent CLI offers.
+type ModelInfo struct {
+	ID          string `json:"id"` // what --model takes
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	Default     bool   `json:"default,omitempty"` // what it uses without --model
 }
 
 // BackendConfig is what the humans decided for one agent CLI on a machine.

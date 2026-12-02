@@ -73,3 +73,13 @@ against a fake model with an empty environment. A final check per backend needs 
 1. Runner interface with Claude behind it; no behavior change.
 2. Normalized events; server, database and UI for several backends; selection.
 3. Codex. 4. ACP: Copilot, then Gemini. 5. Provisioning. 6. Sign-in for all. 7. Rename to mgent.
+
+## Models
+
+Each runner asks its CLIs which models they offer, in the background, again when the version or login changes and
+at least every 12 hours: Claude Code through the `initialize` control request of its stream-json protocol, Codex
+through `model/list` of `app-server`, Copilot and Gemini through the `models` of an unused ACP `session/new` (which
+needs a login). Nothing is sent to a model. The lists are reported with the CLI state and offered in the UI.
+
+A session's model: the one its agent spec names, else the project's model for that agent, the machine's, the
+server's (setting `agent_models`), else none (the CLI's default).

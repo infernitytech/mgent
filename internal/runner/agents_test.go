@@ -555,3 +555,41 @@ sleep 60
 		t.Fatal(st, acc)
 	}
 }
+
+// TestRealModels lists the models of real CLIs (MC_REAL="claude=… codex=…").
+// Run without network: Copilot and Gemini are given a fake provider.
+func TestRealModels(t *testing.T) {
+	list := strings.Fields(os.Getenv("MC_REAL"))
+	if len(list) == 0 {
+		t.Skip("MC_REAL not set")
+	}
+	wd := t.TempDir()
+	t.Setenv("COPILOT_OFFLINE", "true")
+	t.Setenv("COPILOT_PROVIDER_BASE_URL", "http://127.0.0.1:9/v1")
+	t.Setenv("COPILOT_PROVIDER_API_KEY", "fake")
+	t.Setenv("COPILOT_MODEL", "fake-model")
+	t.Setenv("GEMINI_API_KEY", "fake")
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:9")
+	r := &Runner{cfg: Config{WorkDir: wd}, tools: newToolbox()}
+	r.tools.cfg = map[string]proto.BackendConfig{}
+	for _, x := range list {
+		id, path, _ := strings.Cut(x, "=")
+		r.tools.cfg[id] = proto.BackendConfig{Enabled: true, Existing: true} // (the fake keys come from the environment)
+		start := time.Now()
+		models, err := r.listModels(id, path)
+		if err != nil || len(models) == 0 {
+			t.Errorf("%s: %v", id, err)
+			continue
+		}
+		defs := 0
+		for _, m := range models {
+			if m.Default {
+				defs++
+			}
+		}
+		t.Logf("%s (%v): %d models, %d default: %+v", id, time.Since(start).Round(time.Millisecond), len(models), defs, models[0])
+		if defs != 1 {
+			t.Errorf("%s: %d defaults", id, defs)
+		}
+	}
+}

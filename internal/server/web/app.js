@@ -302,26 +302,89 @@ function agentMessageBox(runId, onSent) {
 // ---------- agents & models ----------
 // An agent spec lists agents in order of preference: "claude:opus, codex, *". A plain model name means Claude.
 const AGENTS = { claude: "Claude", codex: "Codex", copilot: "Copilot", gemini: "Gemini" };
-const MODELS = ["claude", "codex", "copilot", "gemini", "opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude:opus, codex", "codex, *"];
-const AGENT_HINT = "An agent (claude, codex, copilot, gemini), optionally with a model (codex:gpt-6.2-sol), or several in order of preference: “claude:opus, codex”. A plain model name means Claude. End with * to allow any other agent when none of them is available.";
-function modelInput(value, placeholder, onchange) {
-  const id = "models-dl";
-  if (!document.getElementById(id)) document.body.appendChild(h("datalist", { id }, MODELS.map(m => h("option", { value: m }))));
-  return h("input", { list: id, value: value || "", placeholder, onchange: e => onchange(e.target.value.trim()) });
+// The models an agent offers, as its CLIs on the machines report them (they depend on version and account).
+function knownModels(agent) {
+  const out = new Map();
+  for (const n of S.overview?.nodes || []) for (const b of n.backends || []) if (b.id === agent)
+    for (const m of b.models || []) { const e = out.get(m.id) || { ...m, machines: [] }; e.machines.push(n.name); out.set(m.id, e); }
+  if (agent === "claude" && !out.size) ["opus", "sonnet", "haiku"].forEach(id => out.set(id, { id, name: id[0].toUpperCase() + id.slice(1), machines: [] })); // (runners too old to tell)
+  return [...out.values()];
+}
+const modelName = (agent, id) => knownModels(agent).find(m => m.id === id)?.name || id;
+// A model picker for one agent: "" = the default named by emptyLabel; "Other…" lets you type one.
+function modelSelect(agent, value, onchange, emptyLabel) {
+  const models = knownModels(agent), wrap = h("span", { class: "model-pick" });
+  const nMachines = new Set((S.overview?.nodes || []).filter(n => (n.backends || []).some(b => b.id === agent && b.enabled)).map(n => n.name)).size;
+  const draw = custom => {
+    if (custom) {
+      const inp = h("input", { value: value || "", placeholder: `${AGENTS[agent]} model id`, style: { width: "170px" },
+        onchange: e => { value = e.target.value.trim(); onchange(value); },
+        onkeydown: e => { if (e.key === "Escape") draw(false); } });
+      wrap.replaceChildren(inp);
+      setTimeout(() => inp.focus(), 0);
+      return;
+    }
+    const opts = [h("option", { value: "" }, emptyLabel || "default model")];
+    for (const m of models) {
+      const partly = m.machines.length && m.machines.length < nMachines ? ` (${m.machines.join(", ")})` : "";
+      opts.push(h("option", { value: m.id, selected: m.id === value, title: [m.description, m.machines.length && "on " + m.machines.join(", ")].filter(Boolean).join(" · ") },
+        (m.name && m.name !== m.id ? `${m.name} — ${m.id}` : m.id) + (m.default ? " · CLI default" : "") + partly));
+    }
+    if (value && !models.some(m => m.id === value)) opts.push(h("option", { value, selected: true }, `${value} (not reported by any machine)`));
+    opts.push(h("option", { value: "\u0000other" }, "Other…"));
+    const sel = h("select", { onchange: e => { if (e.target.value === "\u0000other") return draw(true); value = e.target.value; onchange(value); } }, opts);
+    wrap.replaceChildren(sel);
+  };
+  draw(false);
+  return wrap;
+}
+// Specs: "claude:opus, codex, *". A bare non-agent token is a Claude model (as before there were several agents).
+function parseSpec(spec) {
+  const out = { list: [], any: false };
+  for (let t of (spec || "").split(",").map(x => x.trim()).filter(Boolean)) {
+    if (t === "*" || t.toLowerCase() === "any") { out.any = true; continue; }
+    const i = t.indexOf(":"), head = (i > 0 ? t.slice(0, i) : t).trim().toLowerCase();
+    if (AGENTS[head]) out.list.push({ agent: head, model: i > 0 ? t.slice(i + 1).trim() : "" });
+    else out.list.push({ agent: "claude", model: t });
+  }
+  return out;
+}
+const specString = sp => [...sp.list.map(c => c.model ? `${c.agent}:${c.model}` : c.agent), ...(sp.any && sp.list.length ? ["*"] : [])].join(", ");
+const specLabel = spec => { const sp = parseSpec(spec); return sp.list.map(c => AGENTS[c.agent] + (c.model ? " · " + modelName(c.agent, c.model) : "")).join(", then ") + (sp.any ? ", else any" : ""); };
+// Editor for a spec: agents in order of preference, each with a model. empty: what applies when nothing is chosen.
+function agentSpecEditor(value, onchange, empty) {
+  const sp = parseSpec(value), el = h("div", { class: "spec-ed" });
+  const changed = () => { draw(); onchange(specString(sp)); };
+  function draw() {
+    el.replaceChildren();
+    add(el, [
+      ...sp.list.map((c, i) => h("div", { class: "row", style: { gap: "6px" } },
+        h("span", { class: "hint", style: { width: "34px" } }, i ? "else" : ""),
+        h("select", { onchange: e => { c.agent = e.target.value; c.model = ""; changed(); } }, Object.entries(AGENTS).map(([id, l]) => h("option", { value: id, selected: id === c.agent }, l))),
+        modelSelect(c.agent, c.model, m => { c.model = m; onchange(specString(sp)); }),
+        i ? h("button", { class: "icon-btn", title: "Prefer this one", onclick: () => { sp.list.splice(i - 1, 0, sp.list.splice(i, 1)[0]); changed(); } }, "↑") : null,
+        h("button", { class: "icon-btn", title: "Remove", onclick: () => { sp.list.splice(i, 1); changed(); } }, "✕"))),
+      sp.list.length ? null : h("div", { class: "hint" }, empty || "default"),
+      h("div", { class: "row", style: { gap: "10px" } },
+        h("button", { class: "btn small ghost", onclick: () => { sp.list.push({ agent: Object.keys(AGENTS).find(a => !sp.list.some(c => c.agent === a)) || "claude", model: "" }); changed(); } },
+          sp.list.length ? "+ alternative" : "+ choose agent"),
+        sp.list.length ? h("label", { class: "toggle hint", title: "When none of these is available on a machine, run on whatever agent it has" },
+          h("input", { type: "checkbox", checked: sp.any, onchange: e => { sp.any = e.target.checked; changed(); } }), "else any agent") : null)]);
+  }
+  draw();
+  return el;
 }
 // "claude-sonnet-5-5[1m]" → "sonnet 5.5"
 const modelLabel = m => !m ? "" : m.replace(/^claude-/, "").replace(/\[.*\]$/, "").replace(/-(\d+)-(\d+)(-\d{8})?$/, " $1.$2");
-const modelChip = (m, backend) => m || (backend && backend !== "claude") ? h("span", { class: "chip model", title: [AGENTS[backend || "claude"], m].filter(Boolean).join(" · ") }, [backend && backend !== "claude" ? AGENTS[backend] : "", modelLabel(m)].filter(Boolean).join(" · ")) : null;
+const modelChip = (m, backend) => m || (backend && backend !== "claude") ? h("span", { class: "chip model", title: [AGENTS[backend || "claude"], m].filter(Boolean).join(" · ") }, [backend && backend !== "claude" ? AGENTS[backend] : "", backend && backend !== "claude" ? modelName(backend, m) : modelLabel(m)].filter(Boolean).join(" · ")) : null;
 function switchModelModal(run, onDone) {
   let model = run.issue_model || "";
-  const inp = modelInput(model, "agent or model, e.g. opus, codex, gemini (empty = project default)", v => model = v);
-  inp.oninput = e => model = e.target.value.trim();
+  const inp = agentSpecEditor(model, v => model = v, "the project's default");
   modal("Switch agent or model", h("div", null,
     h("p", { class: "hint", style: { marginTop: 0 } }, `The agent on #${run.issue_number} runs on ${AGENTS[run.backend || "claude"]}${run.model ? " · " + run.model : ""}. Switching stops this session — uncommitted work is saved to the branch as a WIP commit, no failed attempt is counted — and a new session continues the issue with the chosen agent and model (remembered on the issue). It may start on another machine.`),
-    inp, h("p", { class: "hint" }, AGENT_HINT)),
+    inp),
     close => [h("button", { class: "btn", onclick: close }, "Cancel"),
-      h("button", { class: "btn primary", onclick: async () => { await api("POST", `/api/runs/${run.id}/restart`, { model }); close(); toast(`Restarting with ${model || "the default agent"}…`); onDone && onDone(); } }, "Restart")]);
-  setTimeout(() => inp.focus(), 0);
+      h("button", { class: "btn primary", onclick: async () => { await api("POST", `/api/runs/${run.id}/restart`, { model }); close(); toast(`Restarting with ${model ? specLabel(model) : "the default agent"}…`); onDone && onDone(); } }, "Restart")]);
 }
 function messageAgentModal(runId, what, who) {
   let closeFn;
@@ -859,11 +922,11 @@ async function openIssue(slug, number, fromRoute) {
         h("div", { class: "k" }, "Labels"), listInput("labels", "e.g. backend, ui"),
         h("div", { class: "k", title: "Only machines with all these capabilities can claim the issue" }, "Requires"), listInput("requires", "capabilities, e.g. gpu, gpus:2, vram:48, docker"),
         h("div", { class: "k" }, "Depends on"), listInput("depends_on", "issue numbers, e.g. 3, 7"),
-        h("div", { class: "k", title: "Agent and model for this issue's sessions. Empty = project default, then the machine's setting. " + AGENT_HINT }, "Agent"),
+        h("div", { class: "k", title: "Agent and model for this issue's sessions. Empty = the project's default, then the machine's." }, "Agent"),
         (() => {
           const cur = i.run_id && (i.runs || []).find(r => r.id === i.run_id);
-          const inp = modelInput(i.model, `default${projectBySlug(slug)?.model ? " (" + projectBySlug(slug).model + ")" : ""}`, v => save({ model: v }).then(render));
-          inp.dataset.f = "model";
+          const pm = projectBySlug(slug)?.model;
+          const inp = agentSpecEditor(i.model, v => save({ model: v }).then(render), `project default${pm ? " (" + specLabel(pm) + ")" : ""}`);
           return h("div", { class: "row", style: { gap: "8px" } }, inp,
             cur && (cur.model || cur.backend) ? h("span", { class: "hint", style: { whiteSpace: "nowrap" } }, "running ", modelChip(cur.model, cur.backend)) : null,
             cur ? h("button", { class: "btn small", style: { whiteSpace: "nowrap" }, onclick: () => switchModelModal({ ...cur, issue_model: i.model }, load) }, "Switch now") : null);
@@ -1503,11 +1566,12 @@ function settingsView(info) {
   const dispatch = h("input", { type: "checkbox", checked: p.dispatch });
   const maxRuns = h("input", { type: "number", min: 0, step: 1, value: p.max_runs || "", placeholder: "unlimited" });
   let projModel = p.model || "";
-  const modelIn = modelInput(projModel, "machine default (e.g. opus, codex, claude:opus, codex)", v => projModel = v);
-  modelIn.oninput = e => projModel = e.target.value.trim();
+  const modelIn = agentSpecEditor(projModel, v => projModel = v, "each machine's preferred agent");
   let reviewModel = p.review_model || "";
-  const reviewIn = modelInput(reviewModel, "same as above", v => reviewModel = v);
-  reviewIn.oninput = e => reviewModel = e.target.value.trim();
+  const reviewIn = agentSpecEditor(reviewModel, v => reviewModel = v, "the same as above");
+  const agentModels = { ...(p.agent_models || {}) };
+  const perAgent = h("div", { class: "agent-models" }, Object.entries(AGENTS).map(([id, l]) => [h("span", null, l),
+    modelSelect(id, agentModels[id] || "", m => agentModels[id] = m, "server default")]));
   const nodes = checkGroup(S.overview.nodes.map(n => [n.id, `${n.online ? "●" : "○"} ${n.name}`]), info.nodes, async (id, on) => {
     await api(on ? "PUT" : "DELETE", `/api/nodes/${id}/projects/${p.slug}`);
     toast(on ? "Machine assigned" : "Machine unassigned");
@@ -1519,13 +1583,14 @@ function settingsView(info) {
       h("label", { class: "field" }, h("span", null, "Description"), desc),
       h("label", { class: "field" }, h("span", null, "Instructions for agents"), instr),
       h("label", { class: "field" }, h("span", null, "Review mode"), review),
-      h("label", { class: "field" }, h("span", null, "Agents"), modelIn, h("span", { class: "hint" }, "What this project's sessions run on unless an issue sets its own. Empty = each machine decides. ", AGENT_HINT)),
-      h("label", { class: "field" }, h("span", null, "Review agents"), reviewIn, h("span", { class: "hint" }, "To let another agent review than the one that implements, e.g. codex here and claude above.")),
+      h("div", { class: "field" }, h("span", null, "Agents"), modelIn, h("span", { class: "hint" }, "What this project's sessions run on unless an issue sets its own, in order of preference: a machine takes work only if it has one of them signed in.")),
+      h("div", { class: "field" }, h("span", null, "Review agents"), reviewIn, h("span", { class: "hint" }, "To let another agent review than the one that implements, e.g. Codex reviews what Claude wrote.")),
+      h("div", { class: "field" }, h("span", null, "Model per agent"), perAgent, h("span", { class: "hint" }, "The model each agent uses in this project when the choice above (or the issue's) names none. Server default: Machines → Agent CLIs.")),
       h("label", { class: "field" }, h("span", null, "Max concurrent tasks"), maxRuns, h("span", { class: "hint" }, "How many issues of this project are worked on or reviewed at the same time, over all machines. Empty = unlimited (the machines' slots decide). Chat and the project assistant don't count.")),
       h("label", { class: "toggle" }, dispatch, "Dispatch issues to machines automatically (uncheck to pause the project)"),
       h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "12px" } },
         h("button", { class: "btn primary", onclick: async () => {
-          await api("PATCH", `/api/projects/${p.slug}`, { name: name.value, description: desc.value, instructions: instr.value, review_mode: review.value, dispatch: dispatch.checked, model: projModel, review_model: reviewModel, max_runs: Math.max(0, parseInt(maxRuns.value, 10) || 0) });
+          await api("PATCH", `/api/projects/${p.slug}`, { name: name.value, description: desc.value, instructions: instr.value, review_mode: review.value, dispatch: dispatch.checked, model: projModel, review_model: reviewModel, agent_models: agentModels, max_runs: Math.max(0, parseInt(maxRuns.value, 10) || 0) });
           toast("Saved"); loadOverview();
         } }, "Save"))),
     h("div", { class: "section-title" }, "Repositories & mirrors"),
@@ -1744,14 +1809,21 @@ function machinesView() {
         h("input", { value: runnerSettings.workspace_dir || "", placeholder: "e.g. /data/multiclaude or ~/work/multiclaude", style: { width: "100%", maxWidth: "520px" },
           onchange: e => api("PUT", "/api/settings/runners", { workspace_dir: e.target.value }).then(x => { runnerSettings = x; toast("Saved — applies to new sessions"); render(true); }) })),
       toolSettings && h("div", { class: "card pad", style: { marginBottom: "18px" } },
-        h("b", null, "Agent CLI versions"),
-        h("p", { class: "hint", style: { margin: "4px 0 10px" } }, "What runners install on machines that don't have the CLI. These are pinned to versions tested with this server, so a vendor's release can't break your machines; empty = tested version. CLIs that are already on a machine are used as they are."),
-        h("div", { class: "row wrap", style: { gap: "12px" } }, Object.entries(toolSettings).map(([id, t]) => h("label", { class: "row", style: { gap: "6px" } }, t.label,
-          h("input", { value: t.version === t.default ? "" : t.version, placeholder: t.default, style: { width: "110px" }, onchange: e => {
-            const v = Object.fromEntries(Object.entries(toolSettings).map(([k, x]) => [k, x.version === x.default ? "" : x.version]));
-            v[id] = e.target.value.trim();
-            api("PUT", "/api/settings/tools", v).then(x => { toolSettings = x; toast("Saved"); render(true); }).catch(() => loadTools());
-          } }))))),
+        h("b", null, "Agent CLIs"),
+        h("p", { class: "hint", style: { margin: "4px 0 10px" } }, "Version: what runners install on machines that don't have the CLI, pinned to versions tested with this server so that a vendor's release can't break your machines (empty = tested version). A CLI that is already on a machine is used as it is. ",
+          "Model: what each agent uses when neither the issue, the project nor the machine names one. The lists are what the machines' CLIs offer with their logins."),
+        h("div", { class: "agent-models" }, h("span"), h("span", { class: "hint" }, "version"), h("span", { class: "hint" }, "default model"),
+          Object.entries(toolSettings).map(([id, t]) => [h("span", null, t.label),
+            h("input", { value: t.version === t.default ? "" : t.version, placeholder: t.default, style: { width: "110px" }, onchange: e => {
+              const v = Object.fromEntries(Object.entries(toolSettings).map(([k, x]) => [k, x.version === x.default ? "" : x.version]));
+              v[id] = e.target.value.trim();
+              api("PUT", "/api/settings/tools", v).then(x => { toolSettings = x; toast("Saved"); render(true); }).catch(() => loadTools());
+            } }),
+            modelSelect(id, t.model, m => {
+              const v = Object.fromEntries(Object.entries(toolSettings).map(([k, x]) => [k, x.model || ""]));
+              v[id] = m;
+              api("PUT", "/api/settings/agent-models", v).then(x => { toolSettings = x; toast("Saved"); }).catch(() => loadTools());
+            }, "the CLI's default")]))),
       S.overview.nodes.length ? h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fill,minmax(min(420px,100%),1fr))" } }, S.overview.nodes.map(machineCard)) :
         h("div", { class: "card empty" }, "No machines yet."),
     ]);
@@ -1767,8 +1839,8 @@ function machinesView() {
     });
     const conc = h("input", { type: "number", min: 1, max: 64, value: n.max_conc, style: { width: "70px" }, onchange: e => save({ max_conc: +e.target.value }) });
     const extra = h("input", { value: n.extra_caps.join(", "), placeholder: "extra tags, e.g. unity, prod-db", onchange: e => save({ extra_caps: e.target.value.split(",").map(x => x.trim()).filter(Boolean) }) });
-    const model = modelInput(n.model, "default (e.g. opus; or codex, claude:opus)", v => save({ model: v }));
-    model.title = "Which agent this machine prefers when neither the issue nor the project says, and its models. " + AGENT_HINT;
+    const model = agentSpecEditor(n.model, v => save({ model: v }), "any agent it has (Claude first)");
+    model.title = "Which agent this machine prefers when neither the issue nor the project says, and with which model.";
     const wsDir = h("input", { value: n.workspace_dir || "", placeholder: runnerSettings.workspace_dir ? `default: ${runnerSettings.workspace_dir}` : "default (~/.multiclaude/workspaces)",
       title: "Where this machine keeps project checkouts — overrides the server-wide work directory. Applies to new sessions.", onchange: e => save({ workspace_dir: e.target.value }) });
     const agentRow = b => {

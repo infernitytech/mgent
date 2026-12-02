@@ -58,6 +58,8 @@ type toolbox struct {
 	stale      bool // the server does not know info yet
 	installing map[string]bool
 	failed     map[string]installFailure // by id@version
+	models     map[string]modelList
+	listing    map[string]bool
 }
 
 type installFailure struct {
@@ -66,7 +68,8 @@ type installFailure struct {
 }
 
 func newToolbox() *toolbox {
-	return &toolbox{info: map[string]proto.BackendInfo{}, installing: map[string]bool{}, failed: map[string]installFailure{}}
+	return &toolbox{info: map[string]proto.BackendInfo{}, installing: map[string]bool{}, failed: map[string]installFailure{},
+		models: map[string]modelList{}, listing: map[string]bool{}}
 }
 
 func (r *Runner) backendConfig(id string) proto.BackendConfig {
@@ -184,6 +187,7 @@ func (r *Runner) inspectTool(id string) proto.BackendInfo {
 		in.Version = strings.TrimRight(versionRe.FindString(v), ".")
 	}
 	in.Auth, in.AuthText, in.Account = r.authState(tools[id], in.Path)
+	in.Models = r.knownModels(in)
 	return in
 }
 

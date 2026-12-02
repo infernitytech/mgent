@@ -205,14 +205,6 @@ func agentSpec(kind string, p *Project, i *Issue) string {
 // (a conversation stays on its backend).
 func chooseAgent(n *Node, spec, prefer string) (agentChoice, bool) {
 	local := parseAgents(n.Model)
-	modelFor := func(id string) string { // the machine's model for this backend
-		for _, c := range local {
-			if c.Backend == id && c.Model != "" {
-				return c.Model
-			}
-		}
-		return ""
-	}
 	any := func() (agentChoice, bool) {
 		var order []string
 		if prefer != "" {
@@ -225,7 +217,7 @@ func chooseAgent(n *Node, spec, prefer string) (agentChoice, bool) {
 		}
 		for _, id := range append(order, proto.BackendIDs...) {
 			if n.usable(id) {
-				return agentChoice{id, modelFor(id)}, true
+				return agentChoice{id, ""}, true
 			}
 		}
 		return agentChoice{}, false
@@ -237,7 +229,7 @@ func chooseAgent(n *Node, spec, prefer string) (agentChoice, bool) {
 	if prefer != "" && n.usable(prefer) {
 		for _, c := range choices {
 			if c.Backend == prefer {
-				return agentChoice{c.Backend, firstNonEmpty(c.Model, modelFor(c.Backend))}, true
+				return c, true
 			}
 		}
 	}
@@ -246,10 +238,69 @@ func chooseAgent(n *Node, spec, prefer string) (agentChoice, bool) {
 			return any()
 		}
 		if n.usable(c.Backend) {
-			return agentChoice{c.Backend, firstNonEmpty(c.Model, modelFor(c.Backend))}, true
+			return c, true
 		}
 	}
 	return agentChoice{}, false
+}
+
+// modelFor is the model a session on the agent gets: the one its spec names,
+// else the project's for that agent, the machine's, the server's, or none
+// (the CLI's own default).
+func (s *Server) modelFor(n *Node, p *Project, c agentChoice) string {
+	if c.Model != "" {
+		return c.Model
+	}
+	if m := p.AgentModels[c.Backend]; m != "" {
+		return m
+	}
+	for _, x := range parseAgents(n.Model) {
+		if x.Backend == c.Backend && x.Model != "" {
+			return x.Model
+		}
+	}
+	return s.agentModels()[c.Backend]
+}
+
+func (s *Server) agentModels() map[string]string { return modelMap(s.setting("agent_models")) }
+
+func modelMap(js string) map[string]string {
+	m := map[string]string{}
+	json.Unmarshal([]byte(js), &m)
+	return m
+}
+
+var modelRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}$`)
+
+// cleanModels checks a backend → model map; empty entries are dropped.
+func cleanModels(in map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	for id, m := range in {
+		m = strings.TrimSpace(m)
+		if !isBackend(id) || (m != "" && !modelRe.MatchString(m)) {
+			return nil, fmt.Errorf("%q is not a model of a known agent", m)
+		}
+		if m != "" {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+// apiAgentModels: the server-wide default model of each agent.
+func (s *Server) apiAgentModels(w http.ResponseWriter, r *http.Request) {
+	var in map[string]string
+	if err := readJSON(r, &in); err != nil {
+		httpErr(w, 400, err.Error())
+		return
+	}
+	m, err := cleanModels(in)
+	if err != nil {
+		httpErr(w, 400, err.Error())
+		return
+	}
+	s.setSetting("agent_models", jsonStr(m))
+	s.writeToolSettings(w)
 }
 
 // specText names a spec's backends for "why doesn't it start".
@@ -314,9 +365,13 @@ func (s *Server) apiToolVersions(w http.ResponseWriter, r *http.Request) {
 		s.setSetting("tool_versions", jsonStr(keep))
 		s.workAvailable() // the polls pass it on
 	}
+	s.writeToolSettings(w)
+}
+
+func (s *Server) writeToolSettings(w http.ResponseWriter) {
 	out := map[string]any{}
 	for _, id := range proto.BackendIDs {
-		out[id] = map[string]string{"label": backendLabels[id], "version": s.toolVersion(id), "default": toolVersions[id]}
+		out[id] = map[string]string{"label": backendLabels[id], "version": s.toolVersion(id), "default": toolVersions[id], "model": s.agentModels()[id]}
 	}
 	writeJSON(w, out)
 }

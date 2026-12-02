@@ -51,11 +51,11 @@ func TestChooseAgent(t *testing.T) {
 		{"old runner", backendNode("", ""), "opus", "", agentChoice{"claude", "opus"}, true},
 		{"old runner, codex wanted", backendNode("", ""), "codex", "", agentChoice{}, false},
 		{"found but not enabled", backendNode("", "", ok("claude"), ok("codex")), "codex", "", agentChoice{}, false},
-		{"enabled", both, "codex", "", agentChoice{"codex", "gpt-x"}, true}, // the machine's model for it
+		{"enabled", both, "codex", "", agentChoice{"codex", ""}, true}, // (the model is chosen later)
 		{"own model", both, "codex:gpt-y", "", agentChoice{"codex", "gpt-y"}, true},
-		{"machine order", both, "", "", agentChoice{"claude", "opus"}, true},
-		{"keeps its backend", both, "", "codex", agentChoice{"codex", "gpt-x"}, true},
-		{"not kept against the spec", both, "claude", "codex", agentChoice{"claude", "opus"}, true},
+		{"machine order", both, "", "", agentChoice{"claude", ""}, true},
+		{"keeps its backend", both, "", "codex", agentChoice{"codex", ""}, true},
+		{"not kept against the spec", both, "claude", "codex", agentChoice{"claude", ""}, true},
 		{"second choice", backendNode("", on, none("claude"), ok("codex")), "claude:opus, codex", "", agentChoice{"codex", ""}, true},
 		{"signed out", backendNode("", on, none("claude"), ok("codex")), "claude", "", agentChoice{}, false},
 		{"preferred, else any", backendNode("", on, none("claude"), ok("codex")), "gemini, *", "", agentChoice{"codex", ""}, true},
@@ -196,5 +196,36 @@ func TestOtherLogins(t *testing.T) {
 			t.Fatalf("%+v: %+v", c, got)
 		}
 		report(proto.LoginUpdate{ID: l.ID, Status: proto.LoginDone})
+	}
+}
+
+// The model: the spec's, the project's for the agent, the machine's, the server's.
+func TestModelFor(t *testing.T) {
+	s, err := New(t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{Model: "claude:opus, codex:gpt-m"}
+	p := &Project{AgentModels: map[string]string{"codex": "gpt-p"}}
+	s.setSetting("agent_models", `{"codex":"gpt-s","gemini":"gemini-s"}`)
+	for _, c := range []struct {
+		choice agentChoice
+		want   string
+	}{
+		{agentChoice{"codex", "gpt-x"}, "gpt-x"},
+		{agentChoice{"codex", ""}, "gpt-p"},
+		{agentChoice{"claude", ""}, "opus"},
+		{agentChoice{"gemini", ""}, "gemini-s"},
+		{agentChoice{"copilot", ""}, ""},
+	} {
+		if got := s.modelFor(n, p, c.choice); got != c.want {
+			t.Errorf("%v: %q, want %q", c.choice, got, c.want)
+		}
+	}
+	if _, err := cleanModels(map[string]string{"codex": "gpt; rm -rf"}); err == nil {
+		t.Error("accepted a bad model")
+	}
+	if m, _ := cleanModels(map[string]string{"claude": " sonnet[1m] ", "codex": ""}); jsonStr(m) != `{"claude":"sonnet[1m]"}` {
+		t.Error(m)
 	}
 }
