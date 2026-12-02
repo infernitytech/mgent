@@ -1,11 +1,11 @@
-# MultiClaude
+# mgent
 
 A self-hosted coordination server for a swarm of coding agents on several machines, working on the same projects. Agents run on **Claude Code, Codex CLI, GitHub Copilot CLI or Gemini CLI**, and a project can mix them.
 
 - **Git hosting** over smart HTTP, with a built-in **Git LFS** server. A project can span **several repositories**, and each can be **mirrored to GitHub** (public or private), updated automatically after every merge.
 - **Safe to expose to the internet**: HTTPS with automatic Let's Encrypt certificates, username/password logins (also for git), and per-machine tokens for runners that are enrolled with a single command.
 - A **project board** per repository: backlog / to do / in progress / review / blocked / done, with priorities, labels, required capabilities and dependencies. It has quick-add and drag & drop.
-- **Machines** run a small daemon (`multiclaude-runner`). The runner finds the agent CLIs on the machine (or installs them), and detects its hardware: CPU, RAM, GPUs and installed toolchains. It then claims and works on issues automatically.
+- **Machines** run a small daemon (`mgent-runner`). The runner finds the agent CLIs on the machine (or installs them), and detects its hardware: CPU, RAM, GPUs and installed toolchains. It then claims and works on issues automatically.
 - **Coordination**: the server matches issues to machines by capability. An issue with `requires: gpu` goes only to GPU machines, and those machines take it before generic work. Machines with the *reviewer* role review finished work. Approved branches are merged into `main` on the server.
 - **Project assistant**: one conversation per project (the default chat recipient) for project-wide questions, free-form instructions and housekeeping like creating issues. It starts on demand, remembers the conversation, and doesn't take a machine's parallel-agent slot. "New conversation" in the chat starts it fresh.
 - **Chat with the swarm**: message all machines on a project or a single one. Messages are injected into running sessions, or start a chat session on idle machines (with memory across messages). Agents answer back in the chat.
@@ -25,15 +25,23 @@ A self-hosted coordination server for a swarm of coding agents on several machin
                └───────────────┘  └───────────────┘  └───────────────┘
 ```
 
+### Upgrading from MultiClaude
+
+mgent was called MultiClaude before. An existing installation keeps working without changes:
+
+- The server renames its database (`multiclaude.db` → `mgent.db`) on the first start. Releases are also published as `ghcr.io/infernitytech/multiclaude` for now, so an old compose file still updates; switch it to `ghcr.io/infernitytech/mgent` when convenient.
+- Runners update themselves as before. They keep their state in `~/.multiclaude` and their service (`multiclaude-runner`). Re-running the installer replaces the old service and binary with `mgent-runner`, still using `~/.multiclaude`.
+- `MC_*` settings, tokens and the GitHub links of imported issues stay valid.
+
 ## 1. Run the server on TrueNAS SCALE
 
 The server is a single container. It needs one persistent volume, mounted at `/data`. That volume holds the repositories, LFS objects and the SQLite database.
 
-**The image** is `ghcr.io/infernitytech/multiclaude` (`:latest` = newest release, `:X.Y.Z` pinned, `:latest-main` = every commit). To build your own instead, `make serve-image` serves it from your workstation and prints a command to paste into the TrueNAS web shell.
+**The image** is `ghcr.io/infernitytech/mgent` (`:latest` = newest release, `:X.Y.Z` pinned, `:latest-main` = every commit). To build your own instead, `make serve-image` serves it from your workstation and prints a command to paste into the TrueNAS web shell.
 
-**Install**: create a dataset, e.g. `/mnt/tank/apps/multiclaude`, owned by the `apps` user (568). Then go to *Apps → Discover Apps → ⋮ → Install via YAML* and paste [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Adjust the host path and `MC_DOMAIN` first.
+**Install**: create a dataset, e.g. `/mnt/tank/apps/mgent`, owned by the `apps` user (568). Then go to *Apps → Discover Apps → ⋮ → Install via YAML* and paste [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Adjust the host path and `MC_DOMAIN` first.
 
-**Update**: *Apps → multiclaude → ⋮ → Pull Image*. The database migrates itself, agents keep working through the short downtime, and **runners update themselves** to the server's version once their running sessions are done. Details and rollback: [deploy/TRUENAS.md](deploy/TRUENAS.md#7-updating).
+**Update**: *Apps → mgent → ⋮ → Pull Image*. The database migrates itself, agents keep working through the short downtime, and **runners update themselves** to the server's version once their running sessions are done. Details and rollback: [deploy/TRUENAS.md](deploy/TRUENAS.md#7-updating).
 
 Open `http://<nas>:8090` (LAN) or `https://<your domain>`. The first start prints a generated `admin` password in the app logs. **[deploy/TRUENAS.md](deploy/TRUENAS.md)** walks through the whole internet-facing setup: domain, port forwarding, certificates, users, machines.
 
@@ -49,11 +57,11 @@ Open `http://<nas>:8090` (LAN) or `https://<your domain>`. The first start print
 | `--acme-email` / `MC_ACME_EMAIL` | – | Contact address for Let's Encrypt |
 | `MC_ADMIN_USER`, `MC_ADMIN_PASSWORD` | `admin`, random | First account, created only when there are no users |
 | `--data` / `MC_DATA` | `./data` | Repositories, LFS objects, database, certificates |
-| `MC_UPDATE_REPO` | `infernitytech/multiclaude` | GitHub repo checked for new releases (`off` disables) |
+| `MC_UPDATE_REPO` | `infernitytech/mgent` | GitHub repo checked for new releases (`off` disables) |
 
-`multiclaude-server reset-password [user]` sets a new random password.
+`mgent-server reset-password [user]` sets a new random password.
 
-Other hosts work the same way: `docker run -d -p 8090:8090 -v /srv/multiclaude:/data multiclaude:latest`. To run it without Docker, use `make build && ./bin/multiclaude-server --data ./data`. That needs `git` and `git-lfs` on the PATH.
+Other hosts work the same way: `docker run -d -p 8090:8090 -v /srv/mgent:/data mgent:latest`. To run it without Docker, use `make build && ./bin/mgent-server --data ./data`. That needs `git` and `git-lfs` on the PATH.
 
 ## 2. Add machines
 
@@ -65,17 +73,17 @@ curl -fsSL https://<server>/install.sh | sh -s -- --token mcj_…
 curl -fsSL https://<server>/install.sh | sh -s -- --token mcj_… --name gpu-box --roles worker --concurrency 4 --caps unity
 ```
 
-The join token enrolls the machine once. The machine then gets its own token, stored in `~/.multiclaude/credentials.json`, which it uses for the API and for git. Removing a machine in the UI revokes it. Without the installer: `multiclaude-runner enroll --server URL --token mcj_…` and then `multiclaude-runner run`.
+The join token enrolls the machine once. The machine then gets its own token, stored in `~/.mgent/credentials.json`, which it uses for the API and for git. Removing a machine in the UI revokes it. Without the installer: `mgent-runner enroll --server URL --token mcj_…` and then `mgent-runner run`.
 
-The script installs `~/.local/bin/multiclaude-runner` plus a systemd user service (Linux) or a LaunchAgent (macOS). On Linux, run `sudo loginctl enable-linger $USER` so the service keeps running when you're logged out.
+The script installs `~/.local/bin/mgent-runner` plus a systemd user service (Linux) or a LaunchAgent (macOS). On Linux, run `sudo loginctl enable-linger $USER` so the service keeps running when you're logged out.
 
-Requirements on each machine: `git` and `git-lfs`. Agent CLIs that are already installed are used; enabled ones that are missing are installed by the runner. Run `multiclaude-runner doctor` to see what the runner detects and whether it's enrolled.
+Requirements on each machine: `git` and `git-lfs`. Agent CLIs that are already installed are used; enabled ones that are missing are installed by the runner. Run `mgent-runner doctor` to see what the runner detects and whether it's enrolled.
 
 **Agents on a machine.** The machine's card lists Claude, Codex, Copilot and Gemini. Claude is on by default, the others are off until you enable them there.
 
-- *Installing:* an enabled CLI that is not on the machine is downloaded from the vendor's npm package (checked against its sha512, no npm needed) into `~/.multiclaude/tools`. Gemini gets a private Node.js if the machine has none >= 20. The versions are pinned by the server (Machines → *Agent CLIs*); a CLI that is already installed is used as it is and never changed. Codex, Copilot and Gemini can be pointed at a binary with `MC_CODEX`, `MC_COPILOT`, `MC_GEMINI`.
+- *Installing:* an enabled CLI that is not on the machine is downloaded from the vendor's npm package (checked against its sha512, no npm needed) into `~/.mgent/tools`. Gemini gets a private Node.js if the machine has none >= 20. The versions are pinned by the server (Machines → *Agent CLIs*); a CLI that is already installed is used as it is and never changed. Codex, Copilot and Gemini can be pointed at a binary with `MC_CODEX`, `MC_COPILOT`, `MC_GEMINI`.
 - *Signing in:* **Sign in** on the card starts the CLI's own sign-in on the machine. For Claude and Gemini you open a link and paste the code you get; for Codex and Copilot you enter the displayed code on the vendor's page. Credentials are created and kept on the machine; the server neither sees them nor stores codes. (Claude needs a version with `claude auth login`, and no `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`.)
-- *Whose account:* Codex, Copilot and Gemini run with a configuration of their own (`~/.multiclaude/agents`) and without the user's API keys, keyring and `gh` login, so agents use only the account you signed in with from the UI. *Use this machine's own login* allows the user's login instead. Claude always uses the machine's login. This keeps logins from being used by accident; it is not a sandbox, since agents can run any command as that user.
+- *Whose account:* Codex, Copilot and Gemini run with a configuration of their own (`~/.mgent/agents`) and without the user's API keys, keyring and `gh` login, so agents use only the account you signed in with from the UI. *Use this machine's own login* allows the user's login instead. Claude always uses the machine's login. This keeps logins from being used by accident; it is not a sandbox, since agents can run any command as that user.
 
 Then open **Machines** in the UI and **assign each machine to projects**. New machines stay idle until you do. You can also override the machine's settings there:
 
@@ -96,9 +104,9 @@ You can pause a machine at any time.
 | `--caps` | – | Extra capability tags in addition to the auto-detected ones |
 | `--claude` | auto | Path to the `claude` CLI |
 | `--permission-mode` | `bypassPermissions` | Passed to Claude Code (the other CLIs always run without approval prompts). Agents run unattended, so use machines/accounts where that's acceptable. |
-| `--workdir` | `~/.multiclaude` | Runner state (credentials, tools) and, by default, the workspaces (one reusable checkout per parallel slot) |
+| `--workdir` | `~/.mgent` | Runner state (credentials, tools) and, by default, the workspaces (one reusable checkout per parallel slot) |
 
-**Work directory for project checkouts:** set it once for all machines under Machines → *Work directory* (e.g. `/data/multiclaude` or `~/work/multiclaude`; `~` and `$VARS` are expanded on each machine), or per machine on its card. Checkouts go to `<dir>/<project>/slot-N`. It applies to new sessions; an unusable path falls back to `<workdir>/workspaces` and the session log says why.
+**Work directory for project checkouts:** set it once for all machines under Machines → *Work directory* (e.g. `/data/mgent` or `~/work/mgent`; `~` and `$VARS` are expanded on each machine), or per machine on its card. Checkouts go to `<dir>/<project>/slot-N`. It applies to new sessions; an unusable path falls back to `<workdir>/workspaces` and the session log says why.
 
 **Memory:** agent processes (and the builds/tests they start) are the kernel's preferred out-of-memory victims, and the runner's systemd unit uses `OOMPolicy=continue` (existing installs get a drop-in automatically). One runaway test suite then ends only that session instead of the runner and every other session on the machine.
 
@@ -143,17 +151,17 @@ Auto-detected capabilities include:
 Agents are told to publish builds there as archives, never in git, named `builds/<project>-<version or issue-N>-<os>-<arch>.tar.gz` (or `.zip` for Windows), and to fetch inputs other agents produced from the store instead of rebuilding them. In an agent session:
 
 ```sh
-multiclaude artifact put dist/game builds/game-1.2-linux-amd64 -m "release build of 3f2a1c"   # a directory is packed as .tar.gz
-multiclaude artifact get builds/game-1.2-linux-amd64.tar.gz out/ -x                       # -x extracts
-multiclaude artifact ls builds/
-multiclaude artifact rm datasets/old.parquet
+mgent artifact put dist/game builds/game-1.2-linux-amd64 -m "release build of 3f2a1c"   # a directory is packed as .tar.gz
+mgent artifact get builds/game-1.2-linux-amd64.tar.gz out/ -x                       # -x extracts
+mgent artifact ls builds/
+mgent artifact rm datasets/old.parquet
 ```
 
 - Uploads stream to disk with a SHA-256 checksum. Downloads resume and are verified.
 - An upload made by an agent is linked to its issue and noted there with 📦, and appears in the issue panel.
 - The same name replaces the previous file, so put the version or issue number in the name.
 - The **Artifacts** tab lists, searches, uploads (drag & drop) and downloads.
-- On an enrolled machine you can use the store yourself: `multiclaude-runner artifact get <name> --project <slug>`.
+- On an enrolled machine you can use the store yourself: `mgent-runner artifact get <name> --project <slug>`.
 - A machine can only access the projects it is assigned to.
 - Files live in `<data>/artifacts/<project-id>/`. The size limit per file is 100 GB; change it with `MC_ARTIFACT_MAX_GB`. Deleting a project moves its artifacts to the trash folder.
 - Behind a reverse proxy, allow large request bodies (e.g. nginx `client_max_body_size 0;`).
@@ -190,7 +198,7 @@ A project starts with one repository, `/git/<slug>.git`. Add more under *Setting
 
 Each repository can have mirrors: one-way copies the server pushes to after every push and merge (and retries every 10 minutes). Agents are told about them and never push to them directly.
 
-- **Target**: `owner/name` (GitHub) or any `https://…git` URL. MultiClaude can create the GitHub repository for you, private or public.
+- **Target**: `owner/name` (GitHub) or any `https://…git` URL. mgent can create the GitHub repository for you, private or public.
 - **Credentials**: a server-wide GitHub token (*Users & account → GitHub*; only ever sent to github.com) or a token per mirror/import. Fine-grained tokens need *Contents: read & write*, plus *Administration: read & write* to create repositories.
 - **Mode**:
   - *two-way sync* (default): before every push the server fetches the mirror's default branch. New commits there (e.g. pull requests merged on GitHub) are fast-forwarded or merged in, and announced in the project chat. If both sides conflict, the mirror's state is put on branch `upstream/<branch>` and a high-priority issue asks an agent to merge it; pushing resumes once that is merged.
@@ -207,18 +215,18 @@ Moving an issue out of *In progress*/*Review* on the board cancels the agent wor
 
 ## How it works
 
-- **Server** (`cmd/multiclaude-server`, Go, single static binary plus an embedded UI):
+- **Server** (`cmd/mgent-server`, Go, single static binary plus an embedded UI):
   - SQLite in WAL mode.
   - Git through `git http-backend`.
   - LFS via the batch API with basic transfers, stored under `/data/lfs`.
   - Merges are computed in the bare repo with `git merge-tree --write-tree`, with no worktree needed.
   - The UI receives live updates over Server-Sent Events.
-- **Runner** (`cmd/multiclaude-runner`):
+- **Runner** (`cmd/mgent-runner`):
   1. Long-polls the server for commands (`assign`, `message`, `cancel`).
   2. For each assignment, prepares a reusable checkout.
   3. Runs the agent: `claude -p` (stream-json), `codex app-server`, or `copilot`/`gemini --acp`. Events are translated to one format, so everything else is the same for all of them. See `docs/design/backends.md`.
   4. Streams every event to the server, then pushes the branch.
-  5. Registers itself as an MCP server for that session (`multiclaude-runner mcp`), which forwards tool calls to the server.
+  5. Registers itself as an MCP server for that session (`mgent-runner mcp`), which forwards tool calls to the server.
 - **Prompts** are built on the server (`internal/server/prompts.go`), so changing agent behaviour never requires updating the machines.
 - If a machine disappears for 90s, or its runner restarts, its work is released back to the queue.
 

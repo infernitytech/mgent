@@ -1,5 +1,5 @@
 "use strict";
-// MultiClaude web UI — dependency-free, no build step.
+// mgent web UI — dependency-free, no build step.
 
 // ---------- tiny DOM helpers ----------
 function h(tag, attrs, ...kids) {
@@ -214,9 +214,9 @@ function renderSidebar() {
   const online = S.overview.nodes.filter(n => n.online).length;
   const busy = S.overview.nodes.filter(n => n.online && n.active.length).length; // machines, not sessions
   const openQ = S.overview.open_questions || 0;
-  document.title = (openQ ? `(${openQ}) ` : "") + "MultiClaude";
+  document.title = (openQ ? `(${openQ}) ` : "") + "mgent";
   add(sb, [
-    link("/", h("div", { class: "brand" }, h("div", { class: "logo", html: `<svg width="16" height="16" viewBox="0 0 32 32"><circle cx="10" cy="11" r="4" fill="white"/><circle cx="22" cy="11" r="4" fill="white"/><circle cx="16" cy="22" r="4" fill="white"/></svg>` }), "MultiClaude")),
+    link("/", h("div", { class: "brand" }, h("div", { class: "logo", html: `<svg width="16" height="16" viewBox="0 0 32 32"><circle cx="10" cy="11" r="4" fill="white"/><circle cx="22" cy="11" r="4" fill="white"/><circle cx="16" cy="22" r="4" fill="white"/></svg>` }), "mgent")),
     h("div", { class: "nav" },
       link("/", "Overview"),
       link("/questions", "Questions", openQ ? h("span", { class: "count badge", title: "Agents are waiting for your answer" }, `${openQ} open`) : h("span", { class: "count" }, "")),
@@ -236,7 +236,7 @@ function renderSidebar() {
       h("div", { class: "row", style: { gap: "6px", marginBottom: "4px" } }, "👤 ", h("b", null, S.user ? S.user.username : ""),
         h("a", { href: "#", style: { marginLeft: "auto" }, onclick: async e => { e.preventDefault(); await api("POST", "/api/logout"); location.href = "/"; } }, "Log out")),
       h("span", null, `${S.overview.version || ""} · spent ${money(S.overview.total_cost_usd)}`),
-      S.overview.latest_version ? h("div", null, h("a", { href: "https://github.com/infernitytech/multiclaude/releases", target: "_blank", rel: "noopener" }, `⬆ ${S.overview.latest_version} available`)) : null),
+      S.overview.latest_version ? h("div", null, h("a", { href: "https://github.com/infernitytech/mgent/releases", target: "_blank", rel: "noopener" }, `⬆ ${S.overview.latest_version} available`)) : null),
   ]);
   sb.querySelectorAll(".nav a").forEach(a => {
     const href = a.getAttribute("href");
@@ -953,7 +953,7 @@ async function openIssue(slug, number, fromRoute) {
       i.runs?.length ? [h("div", { class: "section-title" }, "Agent runs"), runTable(i.runs.slice(0, 8), false)] : null,
       h("div", { class: "section-title" }, "Activity"),
       (i.comments || []).map(c => {
-        const sys = c.author === "multiclaude" || (c.body.startsWith("moved ") && c.body.length < 40) || c.body.startsWith("🤖");
+        const sys = c.author === "mgent" || c.author === "multiclaude" || (c.body.startsWith("moved ") && c.body.length < 40) || c.body.startsWith("🤖");
         return h("div", { class: "comment" + (sys && c.body.length < 200 ? " system" : "") },
           h("div", { class: "who" }, h("b", null, c.author === "human" ? "You" : c.author), h("span", null, ago(c.created_at))),
           h("div", { class: "md", html: md(c.body) }));
@@ -1189,7 +1189,7 @@ function artifactTable(slug, items, onDelete) {
       h("td", { class: "hint", style: { whiteSpace: "nowrap" } }, ago(a.created_at)),
       h("td", { class: "hint" }, a.downloads || ""),
       h("td", null, h("div", { class: "row", style: { gap: "4px", flexWrap: "nowrap" } },
-        h("button", { class: "btn small ghost", title: "Copy the command to fetch it on a machine", onclick: () => copy(`multiclaude artifact get ${a.name}`) }, "cmd"),
+        h("button", { class: "btn small ghost", title: "Copy the command to fetch it on a machine", onclick: () => copy(`mgent artifact get ${a.name}`) }, "cmd"),
         onDelete && h("button", { class: "btn small ghost danger", onclick: () => { if (confirm(`Delete ${a.name}? This can't be undone.`)) onDelete(a); } }, "✕"))))));
 }
 
@@ -1236,11 +1236,11 @@ function artifactsView(info, params) {
     usage.textContent = `${r.total} artifact${r.total === 1 ? "" : "s"} · ${fmtBytes(r.total_size)}${r.total > r.items.length ? ` · newest ${r.items.length} shown` : ""}`;
     results.innerHTML = "";
     results.appendChild(r.items.length ? artifactTable(slug, r.items, async a => { await api("DELETE", artifactURL(slug, a.name)); toast("Deleted"); load(); })
-      : h("div", { class: "card empty" }, q ? "No artifacts match." : ["No artifacts yet. Agents upload builds and large files with ", h("code", null, "multiclaude artifact put"), "; you can upload here too."]));
+      : h("div", { class: "card empty" }, q ? "No artifacts match." : ["No artifacts yet. Agents upload builds and large files with ", h("code", null, "mgent artifact put"), "; you can upload here too."]));
   }
   add(el, [
-    h("p", { class: "hint", style: { marginTop: 0 } }, "Builds, datasets, checkpoints and other large files outside git. Agents use ", h("code", null, "multiclaude artifact put/get/ls"),
-      " in their sessions; on an enrolled machine you can too: ", h("code", null, `multiclaude-runner artifact get <name> --project ${slug}`), "."),
+    h("p", { class: "hint", style: { marginTop: 0 } }, "Builds, datasets, checkpoints and other large files outside git. Agents use ", h("code", null, "mgent artifact put/get/ls"),
+      " in their sessions; on an enrolled machine you can too: ", h("code", null, `mgent-runner artifact get <name> --project ${slug}`), "."),
     drop,
     h("div", { class: "row", style: { margin: "14px 0 8px", gap: "12px" } }, search, usage),
     results,
@@ -1250,7 +1250,7 @@ function artifactsView(info, params) {
 
 const toolSummary = (name, input) => {
   input = input || {};
-  const n = name.replace(/^mcp__multiclaude__/, "⧉ ");
+  const n = name.replace(/^mcp__(mgent|multiclaude)__/, "⧉ ");
   const v = input.command || input.file_path || input.pattern || input.description || input.url || input.query || input.title || input.message || input.summary || input.verdict || input.path;
   return [n, v ? String(v).split("\n")[0].slice(0, 160) : JSON.stringify(input).slice(0, 120)];
 };
@@ -1359,7 +1359,7 @@ function runView(id) {
     c[kind]++; files.set(f, c);
   }
   function toolEl(c) {
-    const name = c.name.replace(/^mcp__multiclaude__/, "");
+    const name = c.name.replace(/^mcp__(mgent|multiclaude)__/, "");
     const inp = c.input || {};
     const det = (cls, summary, ...body) => h("details", { class: "ev tool " + cls }, h("summary", null, ...summary), ...body);
     stats.tools++;
@@ -1698,7 +1698,7 @@ function versionChip(n) {
   } else if (n.self_update === true) {
     title = "Outdated. The runner updates itself the next time it has no running sessions (it holds back new work for up to 15 minutes every 2 hours to get there).";
   } else if (n.self_update === false) {
-    title = "Outdated, and this runner won't update itself: MC_NO_SELF_UPDATE is set, it is a dev build, or its last update attempt failed (see journalctl --user -u multiclaude-runner). It retries a failed update after 15 minutes; otherwise re-run the install command on that machine.";
+    title = "Outdated, and this runner won't update itself: MC_NO_SELF_UPDATE is set, it is a dev build, or its last update attempt failed (see journalctl --user -u mgent-runner). It retries a failed update after 15 minutes; otherwise re-run the install command on that machine.";
   } else {
     title = "Outdated. This runner is too old to report whether it updates itself; re-run the install command on that machine if it stays like this.";
   }
@@ -1804,9 +1804,9 @@ function machinesView() {
       h("div", { class: "card pad", style: { marginBottom: "18px" } },
         h("b", null, "Work directory"),
         h("p", { class: "hint", style: { margin: "4px 0 10px" } }, "Where every machine keeps its project checkouts (one folder per project, one slot per parallel agent). ",
-          h("code", null, "~"), " and ", h("code", null, "$VARS"), " are expanded on each machine. Leave empty for the runner's default (", h("code", null, "~/.multiclaude/workspaces"),
+          h("code", null, "~"), " and ", h("code", null, "$VARS"), " are expanded on each machine. Leave empty for the runner's default (", h("code", null, "~/.mgent/workspaces"),
           "). A machine can override it on its card. Takes effect for new sessions; existing checkouts are not moved (the new location is cloned fresh)."),
-        h("input", { value: runnerSettings.workspace_dir || "", placeholder: "e.g. /data/multiclaude or ~/work/multiclaude", style: { width: "100%", maxWidth: "520px" },
+        h("input", { value: runnerSettings.workspace_dir || "", placeholder: "e.g. /data/mgent or ~/work/mgent", style: { width: "100%", maxWidth: "520px" },
           onchange: e => api("PUT", "/api/settings/runners", { workspace_dir: e.target.value }).then(x => { runnerSettings = x; toast("Saved — applies to new sessions"); render(true); }) })),
       toolSettings && h("div", { class: "card pad", style: { marginBottom: "18px" } },
         h("b", null, "Agent CLIs"),
@@ -1841,7 +1841,7 @@ function machinesView() {
     const extra = h("input", { value: n.extra_caps.join(", "), placeholder: "extra tags, e.g. unity, prod-db", onchange: e => save({ extra_caps: e.target.value.split(",").map(x => x.trim()).filter(Boolean) }) });
     const model = agentSpecEditor(n.model, v => save({ model: v }), "any agent it has (Claude first)");
     model.title = "Which agent this machine prefers when neither the issue nor the project says, and with which model.";
-    const wsDir = h("input", { value: n.workspace_dir || "", placeholder: runnerSettings.workspace_dir ? `default: ${runnerSettings.workspace_dir}` : "default (~/.multiclaude/workspaces)",
+    const wsDir = h("input", { value: n.workspace_dir || "", placeholder: runnerSettings.workspace_dir ? `default: ${runnerSettings.workspace_dir}` : "default (~/.mgent/workspaces)",
       title: "Where this machine keeps project checkouts — overrides the server-wide work directory. Applies to new sessions.", onchange: e => save({ workspace_dir: e.target.value }) });
     const agentRow = b => {
       const label = AGENTS[b.id], known = n.backends.length > 1;
@@ -1964,7 +1964,7 @@ function githubCard() {
     const tok = h("input", { type: "password", placeholder: st.has_token ? "•••••• (stored) — paste a new one to replace" : "GitHub token", autocomplete: "off" });
     card.innerHTML = "";
     add(card, [h("b", null, "GitHub"),
-      h("p", { class: "hint", style: { margin: "6px 0" } }, "Server-wide token for mirrors and private imports (a mirror can also have its own). Fine-grained token: the repositories (or all of the organization) with Contents: read & write, Issues: read & write to import and sync issues, plus Administration: read & write if MultiClaude should create mirror repositories."),
+      h("p", { class: "hint", style: { margin: "6px 0" } }, "Server-wide token for mirrors and private imports (a mirror can also have its own). Fine-grained token: the repositories (or all of the organization) with Contents: read & write, Issues: read & write to import and sync issues, plus Administration: read & write if mgent should create mirror repositories."),
       st.has_token ? h("div", { style: { margin: "6px 0" } }, st.error ? h("span", { class: "chip bad" }, "✗ " + st.error) : h("span", { class: "chip ok" }, "✓ authenticated as " + st.login)) : null,
       h("div", { class: "row", style: { gap: "6px" } }, tok,
         h("button", { class: "btn", onclick: async () => { render(await api("PUT", "/api/settings/github", { token: tok.value })); toast("Saved"); } }, "Save"),
@@ -2096,7 +2096,7 @@ function showLogin(msg) {
   document.body.innerHTML = "";
   document.body.appendChild(h("div", { id: "login" },
     h("form", { class: "card login-card", onsubmit: submit },
-      h("div", { class: "brand", style: { padding: "0 0 14px" } }, h("div", { class: "logo", html: `<svg width="16" height="16" viewBox="0 0 32 32"><circle cx="10" cy="11" r="4" fill="white"/><circle cx="22" cy="11" r="4" fill="white"/><circle cx="16" cy="22" r="4" fill="white"/></svg>` }), "MultiClaude"),
+      h("div", { class: "brand", style: { padding: "0 0 14px" } }, h("div", { class: "logo", html: `<svg width="16" height="16" viewBox="0 0 32 32"><circle cx="10" cy="11" r="4" fill="white"/><circle cx="22" cy="11" r="4" fill="white"/><circle cx="16" cy="22" r="4" fill="white"/></svg>` }), "mgent"),
       h("label", { class: "field" }, h("span", null, "Username"), user),
       h("label", { class: "field" }, h("span", null, "Password"), pw),
       err,

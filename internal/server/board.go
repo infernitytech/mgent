@@ -218,7 +218,7 @@ func toolLine(name string, input map[string]any) string {
 		}
 		return s
 	}
-	name = strings.TrimPrefix(name, "mcp__multiclaude__")
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "mcp__mgent__"), "mcp__multiclaude__") // (runs from before the rename)
 	switch name {
 	case "Bash":
 		return "$ " + short(str("command"), 120)
@@ -290,7 +290,7 @@ func (s *Server) trackActivity(run *Run, typ string, data json.RawMessage) {
 			for _, c := range ev.Message.Content {
 				switch c.Type {
 				case "tool_use":
-					a.Kind, a.Tool, a.Text = "tool", strings.TrimPrefix(c.Name, "mcp__multiclaude__"), toolLine(c.Name, c.Input)
+					a.Kind, a.Tool, a.Text = "tool", strings.TrimPrefix(strings.TrimPrefix(c.Name, "mcp__mgent__"), "mcp__multiclaude__"), toolLine(c.Name, c.Input)
 					a.Tools++
 					if editTools[c.Name] {
 						a.Edits++

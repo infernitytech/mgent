@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 func newID() string {
@@ -703,7 +703,7 @@ func (s *Server) finishRun(id string, fin proto.RunFinish) {
 	release := func(status string, attemptInc int, comment string) {
 		s.db.Exec(`UPDATE issues SET status=?, run_id='', attempts=attempts+?, updated_at=? WHERE id=?`, status, attemptInc, now(), issue.ID)
 		if comment != "" {
-			s.addComment(issue.ID, "multiclaude", comment)
+			s.addComment(issue.ID, "mgent", comment)
 		}
 	}
 	if fin.Status == "lost" || fin.Status == "cancelled" {
@@ -776,7 +776,7 @@ func (s *Server) mergeIssue(p *Project, issue *Issue, by string) error {
 		}
 		// Counts as a failed attempt, so an unresolvable conflict can't loop forever.
 		s.db.Exec(`UPDATE issues SET status=CASE WHEN attempts+1>=3 THEN 'blocked' ELSE 'todo' END, attempts=attempts+1, run_id='', updated_at=? WHERE id=?`, now(), issue.ID)
-		s.addComment(issue.ID, "multiclaude", msg)
+		s.addComment(issue.ID, "mgent", msg)
 		return err
 	}
 	// Check every repo first, so a conflict in one never leaves the others half-merged.
@@ -811,7 +811,7 @@ func (s *Server) mergeIssue(p *Project, issue *Issue, by string) error {
 			what = "(no new commits)"
 		}
 	}
-	s.addComment(issue.ID, "multiclaude", fmt.Sprintf("✅ Merged `%s` %s — approved by %s.", branch, what, by))
+	s.addComment(issue.ID, "mgent", fmt.Sprintf("✅ Merged `%s` %s — approved by %s.", branch, what, by))
 	s.ghWorkMerged(issue.ID)
 	s.workAvailable() // dependants may be unblocked
 	return nil

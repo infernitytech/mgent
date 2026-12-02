@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Machine load: runners report utilisation every 10 s. It is kept in memory

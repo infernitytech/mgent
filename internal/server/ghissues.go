@@ -320,7 +320,7 @@ func (s *Server) ghImport(ctx context.Context, p *Project, src ghSource, number 
 	// Start polling a little in the past: processing something twice is harmless.
 	since := time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339)
 	s.db.Exec(`INSERT OR IGNORE INTO gh_cursors(project_id,repo,issues_since,comments_since) VALUES(?,?,?,?)`, p.ID, src.Repo, since, since)
-	s.addComment(i.ID, "multiclaude", fmt.Sprintf("Imported from GitHub %s#%d by %s.", src.Repo, number, who))
+	s.addComment(i.ID, "mgent", fmt.Sprintf("Imported from GitHub %s#%d by %s.", src.Repo, number, who))
 	l := s.ghLinks(`id=?`, id)[0]
 	for _, c := range comments {
 		s.ghApplyComment(l, c, false)
@@ -350,7 +350,7 @@ func (s *Server) ghAllComments(ctx context.Context, src ghSource, number int) ([
 
 // ---- GitHub → task ---------------------------------------------------------------
 
-var ghMarkerRe = regexp.MustCompile(`<!-- multiclaude:([0-9a-f]+) -->`)
+var ghMarkerRe = regexp.MustCompile(`<!-- (?:mgent|multiclaude):([0-9a-f]+) -->`) // (the old name before the rename)
 
 // ghApplyComment takes a comment as GitHub has it now. Call with the project's ghLock held.
 func (s *Server) ghApplyComment(l *ghLink, c ghComment, notify bool) {
@@ -488,9 +488,9 @@ func (s *Server) ghApplyIssue(ctx context.Context, src ghSource, l *ghLink, g gh
 }
 
 func (s *Server) ghApplyEdit(p *Project, i *Issue, l *ghLink, title, body string) {
-	s.updateIssue(p, i, issueInput{Title: &title, Body: &body}, "multiclaude")
+	s.updateIssue(p, i, issueInput{Title: &title, Body: &body}, "mgent")
 	l.BaseTitle, l.BaseBody = title, body
-	s.addComment(i.ID, "multiclaude", "Title/description updated from GitHub.")
+	s.addComment(i.ID, "mgent", "Title/description updated from GitHub.")
 	s.ghTellAgent(l, "[The description of issue #%d was edited on GitHub; the current version follows]\n"+strings.ReplaceAll(title+"\n\n"+body, "%", "%%"))
 }
 
@@ -698,12 +698,12 @@ func (s *Server) ghPushLink(ctx context.Context, src ghSource, l *ghLink, retry 
 		}
 		if o.attempts >= ghMaxAttempts {
 			s.db.Exec(`DELETE FROM gh_outbox WHERE id=?`, o.id)
-			s.addComment(l.IssueID, "multiclaude", "⚠ A comment could not be posted to GitHub and was given up: "+l.Error)
+			s.addComment(l.IssueID, "mgent", "⚠ A comment could not be posted to GitHub and was given up: "+l.Error)
 			continue
 		}
 		s.db.Exec(`UPDATE gh_outbox SET attempts=attempts+1 WHERE id=?`, o.id)
 		var c ghComment
-		if code, err := gitHubAPI(ctx, "POST", src.api(fmt.Sprintf("/issues/%d/comments", l.Number)), src.token, map[string]string{"body": o.body + "\n\n<!-- multiclaude:" + o.key + " -->"}, &c); err != nil {
+		if code, err := gitHubAPI(ctx, "POST", src.api(fmt.Sprintf("/issues/%d/comments", l.Number)), src.token, map[string]string{"body": o.body + "\n\n<!-- mgent:" + o.key + " -->"}, &c); err != nil {
 			return errors.New(ghErr(code, err))
 		}
 		s.ghPosted(l, o.id, o.comment, c)

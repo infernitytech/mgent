@@ -20,14 +20,14 @@ import (
 	"time"
 )
 
-const artifactUsage = `multiclaude artifact — the project's artifact store (builds, datasets, checkpoints, large files)
+const artifactUsage = `mgent artifact — the project's artifact store (builds, datasets, checkpoints, large files)
 
-  multiclaude artifact put <file|dir> [name] [-m "description"] [--issue N]
+  mgent artifact put <file|dir> [name] [-m "description"] [--issue N]
         upload; a directory is packed as <name>.tar.gz. The same name replaces the old file.
-  multiclaude artifact get <name> [dest] [-x]
+  mgent artifact get <name> [dest] [-x]
         download (resumes, verifies the checksum); -x extracts a .tar.gz/.tgz into dest (a directory)
-  multiclaude artifact ls [prefix]
-  multiclaude artifact rm <name>
+  mgent artifact ls [prefix]
+  mgent artifact rm <name>
 
 Inside agent sessions server, project and credentials come from the environment.
 Elsewhere: --server URL --project SLUG (credentials of the enrolled machine are used).
@@ -38,10 +38,10 @@ type artifactClient struct {
 	http                        *http.Client
 }
 
-// ArtifactCLI implements `multiclaude artifact …`; returns the exit code.
+// ArtifactCLI implements `mgent artifact …`; returns the exit code.
 func ArtifactCLI(args []string) int {
-	c := &artifactClient{server: os.Getenv("MULTICLAUDE_SERVER"), project: os.Getenv("MULTICLAUDE_PROJECT"),
-		token: os.Getenv("MC_TOKEN"), run: os.Getenv("MULTICLAUDE_RUN_ID"), http: &http.Client{}}
+	c := &artifactClient{server: os.Getenv("MGENT_SERVER"), project: os.Getenv("MGENT_PROJECT"),
+		token: os.Getenv("MC_TOKEN"), run: os.Getenv("MGENT_RUN_ID"), http: &http.Client{}}
 	var pos []string
 	desc, issue, extract := "", "", false
 	for i := 0; i < len(args); i++ {
@@ -90,7 +90,7 @@ func ArtifactCLI(args []string) int {
 	switch pos[0] {
 	case "put", "upload", "push":
 		if len(pos) < 2 {
-			err = errors.New("usage: multiclaude artifact put <file|dir> [name]")
+			err = errors.New("usage: mgent artifact put <file|dir> [name]")
 			break
 		}
 		name := ""
@@ -100,7 +100,7 @@ func ArtifactCLI(args []string) int {
 		err = c.put(pos[1], name, desc, issue)
 	case "get", "download", "pull":
 		if len(pos) < 2 {
-			err = errors.New("usage: multiclaude artifact get <name> [dest]")
+			err = errors.New("usage: mgent artifact get <name> [dest]")
 			break
 		}
 		dest := ""
@@ -116,7 +116,7 @@ func ArtifactCLI(args []string) int {
 		err = c.ls(prefix)
 	case "rm", "delete":
 		if len(pos) < 2 {
-			err = errors.New("usage: multiclaude artifact rm <name>")
+			err = errors.New("usage: mgent artifact rm <name>")
 			break
 		}
 		err = c.rm(pos[1])

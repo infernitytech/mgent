@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 
 	_ "modernc.org/sqlite"
 )

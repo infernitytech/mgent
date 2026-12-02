@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"multiclaude/internal/server"
+	"mgent/internal/server"
 )
 
 func env(k, def string) string {
@@ -18,7 +18,7 @@ func env(k, def string) string {
 }
 
 func main() {
-	fs := flag.NewFlagSet("multiclaude-server", flag.ExitOnError)
+	fs := flag.NewFlagSet("mgent-server", flag.ExitOnError)
 	addr := fs.String("addr", env("MC_ADDR", ":8090"), `HTTP listen address ("off" to disable plain HTTP)`)
 	data := fs.String("data", env("MC_DATA", "./data"), "data directory (repos, LFS objects, database)")
 	dl := fs.String("downloads", env("MC_DOWNLOADS", ""), "directory with prebuilt runner binaries served at /download/")
@@ -33,8 +33,8 @@ func main() {
 	dyndns := fs.Bool("dyndns", env("MC_DYNDNS", "") == "on" || env("MC_DYNDNS", "") == "true", "keep the domain's A record pointed at this connection's public IPv4 (IONOS)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, `Usage:
-  multiclaude-server [options]                 run the server
-  multiclaude-server reset-password [user]     set a new random password for a user (creates it if missing)
+  mgent-server [options]                 run the server
+  mgent-server reset-password [user]     set a new random password for a user (creates it if missing)
 
 Options:
 `)

@@ -1,4 +1,5 @@
-# Tests, then publishes ghcr.io/<owner>/multiclaude:
+# Tests, then publishes ghcr.io/<owner>/mgent (and, for servers installed before
+# the rename, under the old name ghcr.io/<owner>/multiclaude):
 #   push to main  → :latest-main (bleeding edge)
 #   tag vX.Y.Z    → :X.Y.Z, :X.Y and :latest, plus a GitHub release
 # TrueNAS pulls :latest (or a pinned :X.Y.Z).
@@ -35,7 +36,9 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/multiclaude
+          images: |
+            ghcr.io/${{ github.repository_owner }}/mgent
+            ghcr.io/${{ github.repository_owner }}/multiclaude
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

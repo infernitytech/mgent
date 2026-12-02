@@ -21,8 +21,8 @@ var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 func (s *Server) repoPath(slug string) string { return filepath.Join(s.DataDir, "repos", slug+".git") }
 
 var gitIdentity = []string{
-	"GIT_AUTHOR_NAME=MultiClaude", "GIT_AUTHOR_EMAIL=multiclaude@localhost",
-	"GIT_COMMITTER_NAME=MultiClaude", "GIT_COMMITTER_EMAIL=multiclaude@localhost",
+	"GIT_AUTHOR_NAME=mgent", "GIT_AUTHOR_EMAIL=mgent@localhost",
+	"GIT_COMMITTER_NAME=mgent", "GIT_COMMITTER_EMAIL=mgent@localhost",
 }
 
 // git runs a git command against a bare repo.
@@ -205,7 +205,7 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 			"GIT_PROJECT_ROOT=" + filepath.Join(s.DataDir, "repos"),
 			"GIT_HTTP_EXPORT_ALL=1",
 			"GIT_HTTP_MAX_REQUEST_BUFFER=1000M",
-			"REMOTE_USER=multiclaude",
+			"REMOTE_USER=mgent",
 		},
 		InheritEnv: []string{"PATH", "HOME"},
 	}

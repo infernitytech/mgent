@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Signing a machine's agent CLIs in from the web UI: the runner starts the

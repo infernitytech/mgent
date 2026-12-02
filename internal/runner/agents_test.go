@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // The fake agents are this test binary, talking the CLIs' protocols.
@@ -131,8 +131,8 @@ func fakeACP() {
 			}
 			text := fakeText(m, "prompt")
 			go func() {
-				update(send, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "mcp_multiclaude_ask_human__x", "title": "ask_human(a: b)", "status": "in_progress"})
-				update(send, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "mcp_multiclaude_ask_human__x", "status": "completed", "content": []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": "yes"}}}})
+				update(send, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "mcp_mgent_ask_human__x", "title": "ask_human(a: b)", "status": "in_progress"})
+				update(send, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "mcp_mgent_ask_human__x", "status": "completed", "content": []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": "yes"}}}})
 				time.Sleep(700 * time.Millisecond)
 				if strings.Contains(text, "RULES") {
 					update(send, chunk("got the rules; "))
@@ -219,7 +219,7 @@ func TestACPSession(t *testing.T) {
 		s := agentSession(t, "gemini", "acp")
 		s.sessionID = resume
 		log := runAgent(t, s, "one more thing") // must wait for the turn's end
-		mustContain(t, log, `"name":"mcp__multiclaude__ask_human"`, `"content":"yes"`, `"result":"got the rules; done"`, `"result":"done"`)
+		mustContain(t, log, `"name":"mcp__mgent__ask_human"`, `"content":"yes"`, `"result":"got the rules; done"`, `"result":"done"`)
 		if strings.Contains(log, "OLD HISTORY") {
 			t.Fatal("replayed history was reported as new")
 		}
@@ -360,7 +360,7 @@ exit 0
 // TestRealAgents runs real CLIs against a fake model. Run it without network
 // and without an inherited environment:
 //
-//	MC_REAL="codex=/path/to/codex copilot=… gemini=…/gemini.js" MC_REAL_SELF=/path/to/multiclaude-runner
+//	MC_REAL="codex=/path/to/codex copilot=… gemini=…/gemini.js" MC_REAL_SELF=/path/to/mgent-runner
 func TestRealAgents(t *testing.T) {
 	if os.Getenv("MC_REAL") == "" {
 		t.Skip("MC_REAL not set")
@@ -402,7 +402,7 @@ func realAgent(t *testing.T, id, path string) {
 			if step == 1 {
 				item = M{"type": "custom_tool_call", "id": "f1", "call_id": "c1", "name": "exec", "input": "const r = await tools.exec_command({cmd:'" + sh + "'}); text(r)"}
 			} else if step == 2 {
-				item = M{"type": "custom_tool_call", "id": "f2", "call_id": "c2", "name": "exec", "input": "await new Promise(r => setTimeout(r, 4000)); text(await tools.mcp__multiclaude__list_issues({}))"}
+				item = M{"type": "custom_tool_call", "id": "f2", "call_id": "c2", "name": "exec", "input": "await new Promise(r => setTimeout(r, 4000)); text(await tools.mcp__mgent__list_issues({}))"}
 			}
 			sse(M{"type": "response.created", "response": M{"id": "r"}}, M{"type": "response.output_item.done", "output_index": 0, "item": item},
 				M{"type": "response.completed", "response": M{"id": "r", "usage": M{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
@@ -415,7 +415,7 @@ func realAgent(t *testing.T, id, path string) {
 			if step == 1 {
 				call("bash", `{"command":"`+sh+`","description":"x"}`)
 			} else if step == 2 {
-				call("multiclaude-list_issues", `{}`)
+				call("mgent-list_issues", `{}`)
 			}
 			sse(M{"id": "x", "object": "chat.completion.chunk", "choices": []any{M{"index": 0, "delta": d, "finish_reason": nil}}},
 				M{"id": "x", "object": "chat.completion.chunk", "choices": []any{M{"index": 0, "delta": M{}, "finish_reason": fin}}})
@@ -426,7 +426,7 @@ func realAgent(t *testing.T, id, path string) {
 			if step == 1 {
 				part = M{"functionCall": M{"name": "run_shell_command", "args": M{"command": sh, "description": "x"}}}
 			} else if step == 2 {
-				part = M{"functionCall": M{"name": "mcp_multiclaude_list_issues", "args": M{}}}
+				part = M{"functionCall": M{"name": "mcp_mgent_list_issues", "args": M{}}}
 			}
 			sse(M{"candidates": []any{M{"content": M{"role": "model", "parts": []any{part}}, "finishReason": "STOP", "index": 0}}, "usageMetadata": M{"totalTokenCount": 2}})
 		default:
@@ -470,7 +470,7 @@ func realAgent(t *testing.T, id, path string) {
 		return s, runAgent(t, s, msgs...)
 	}
 	s, log := run("", "MESSAGE-MARK")
-	mustContain(t, log, `"name":"Bash"`, "touch made", `"name":"mcp__multiclaude__list_issues"`, "MCP-ANSWER", `"result":"all done"`)
+	mustContain(t, log, `"name":"Bash"`, "touch made", `"name":"mcp__mgent__list_issues"`, "MCP-ANSWER", `"result":"all done"`)
 	mustContain(t, seen.String(), "RULES-MARK", "MESSAGE-MARK")
 	if _, err := os.Stat(filepath.Join(ws, "made")); err != nil || mcp != 1 || s.sessionID == "" {
 		t.Fatalf("made: %v, mcp calls %d, session %q\n%s", err, mcp, s.sessionID, log)

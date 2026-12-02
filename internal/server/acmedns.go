@@ -54,7 +54,7 @@ func newDNSCertManager(domains []string, email, storeDir, directoryURL string, p
 	}
 	os.MkdirAll(storeDir, 0o700)
 	return &dnsCertManager{domains: domains, email: email, dir: storeDir, provider: p,
-		client:    &acme.Client{DirectoryURL: directoryURL, UserAgent: "multiclaude"},
+		client:    &acme.Client{DirectoryURL: directoryURL, UserAgent: "mgent"},
 		resolvers: []string{"1.1.1.1:53", "8.8.8.8:53"}}
 }
 
@@ -96,7 +96,7 @@ func (m *dnsCertManager) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate,
 }
 
 func renewDue(c *tls.Certificate) bool {
-	if c == nil || c.Leaf == nil || c.Leaf.Issuer.CommonName == "MultiClaude temporary" {
+	if c == nil || c.Leaf == nil || c.Leaf.Issuer.CommonName == "mgent temporary" {
 		return true
 	}
 	// renew with a third of the lifetime left (works for 90-day and shorter certs)
@@ -232,7 +232,7 @@ func selfSigned(domains []string) *tls.Certificate {
 	tpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: domains[0]}, DNSNames: domains,
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(7 * 24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	tpl.Subject.CommonName = "MultiClaude temporary"
+	tpl.Subject.CommonName = "mgent temporary"
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	leaf, _ := x509.ParseCertificate(der)
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}

@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Sessions run on an agent CLI ("backend"): Claude Code, Codex, Copilot or

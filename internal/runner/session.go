@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // session is one assignment: workspace preparation, one or more agent
@@ -173,8 +173,8 @@ func (s *session) environmentPrompt() string {
 		}
 		b.WriteString("  The workspace root itself is not a git repository: run git inside the repo directories (git -C <dir> …).\n")
 	}
-	fmt.Fprintf(&b, "- MultiClaude server: %s (board: %s/p/%s)\n- Current branch: %s\n", s.r.cfg.Server, s.r.cfg.Server, s.a.ProjectSlug, s.a.Branch)
-	b.WriteString("- Git authentication to the MultiClaude remotes is already configured through GIT_CONFIG_* environment variables; just use git normally. Never print, log or commit those values.\n")
+	fmt.Fprintf(&b, "- mgent server: %s (board: %s/p/%s)\n- Current branch: %s\n", s.r.cfg.Server, s.r.cfg.Server, s.a.ProjectSlug, s.a.Branch)
+	b.WriteString("- Git authentication to the mgent remotes is already configured through GIT_CONFIG_* environment variables; just use git normally. Never print, log or commit those values.\n")
 	return b.String()
 }
 
@@ -220,8 +220,8 @@ func (s *session) prepareRepo(rp wsRepo) error {
 	if name == "" {
 		name, _ = os.Hostname()
 	}
-	g("config", "user.name", name+" ("+tools[s.backend.id()].label+" via MultiClaude)")
-	g("config", "user.email", strings.ReplaceAll(strings.ToLower(name), " ", "-")+"@multiclaude.local")
+	g("config", "user.name", name+" ("+tools[s.backend.id()].label+" via mgent)")
+	g("config", "user.email", strings.ReplaceAll(strings.ToLower(name), " ", "-")+"@mgent.local")
 	if _, err := g("fetch", "origin", "--prune"); err != nil {
 		return err
 	}

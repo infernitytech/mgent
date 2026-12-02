@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // fakeClaude behaves like `claude auth login` without a terminal.

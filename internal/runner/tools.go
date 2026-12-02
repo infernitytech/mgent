@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // toolSpec describes one agent CLI: how to find, install, isolate and

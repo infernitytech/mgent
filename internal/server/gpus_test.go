@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 func testNode(disabled ...string) *Node {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Re-enrolling a machine while its runner keeps running revoked the token the

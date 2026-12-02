@@ -1,7 +1,7 @@
 package server
 
 import (
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 	"strings"
 	"testing"
 )

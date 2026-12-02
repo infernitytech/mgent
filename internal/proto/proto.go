@@ -3,7 +3,7 @@ package proto
 
 import "encoding/json"
 
-// Version is set at build time (-ldflags "-X multiclaude/internal/proto.Version=v1.2.3").
+// Version is set at build time (-ldflags "-X mgent/internal/proto.Version=v1.2.3").
 var Version = "dev"
 
 type GPU struct {
@@ -318,13 +318,13 @@ var Tools = []Tool{
 		obj(map[string]any{"number": num, "body": str}, "number", "body")},
 	{"complete_work", "Call when your assigned issue is implemented, committed and pushed to your branch. Hands it over to review.",
 		obj(map[string]any{"summary": desc(str, "What you changed and how it was verified")}, "summary")},
-	{"list_artifacts", "List the project's artifact store: builds, datasets, checkpoints and other large files shared outside git. Upload/download them in your shell with the `multiclaude artifact` command (see your instructions).",
+	{"list_artifacts", "List the project's artifact store: builds, datasets, checkpoints and other large files shared outside git. Upload/download them in your shell with the `mgent artifact` command (see your instructions).",
 		obj(map[string]any{
 			"query":  desc(str, "words to search in names/descriptions"),
 			"prefix": desc(str, "only names starting with this, e.g. builds/"),
 			"issue":  desc(num, "only artifacts uploaded for this issue number"),
 		})},
-	{"ask_human", "Ask the humans a question and (by default) wait for the answer. The question appears in the MultiClaude web UI (Questions page, project chat). Use it for decisions only a human can make (product/design choices, priorities, credentials or access, ambiguous requirements) — not for things you can find out or decide sensibly yourself. Offer concrete options when possible. If the wait ends without an answer you get the question id: keep waiting with wait_for_answer, or continue and the answer is delivered into your session later.",
+	{"ask_human", "Ask the humans a question and (by default) wait for the answer. The question appears in the mgent web UI (Questions page, project chat). Use it for decisions only a human can make (product/design choices, priorities, credentials or access, ambiguous requirements) — not for things you can find out or decide sensibly yourself. Offer concrete options when possible. If the wait ends without an answer you get the question id: keep waiting with wait_for_answer, or continue and the answer is delivered into your session later.",
 		obj(map[string]any{
 			"question":     desc(str, "The question, self-contained: a human reads it without your context"),
 			"context":      desc(str, "Optional background: what you found, what you'd do by default and why"),

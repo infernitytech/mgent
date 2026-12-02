@@ -141,8 +141,8 @@ func TestCloudflare(t *testing.T) {
 	defer srv.Close()
 	p := newCloudflare("tok")
 	p.base = srv.URL
-	cleanup, err := p.SetTXT(context.Background(), "_acme-challenge.multiclaude.example.com", "val")
-	if err != nil || recs["rec1"]["name"] != "_acme-challenge.multiclaude.example.com" || recs["rec1"]["type"] != "TXT" {
+	cleanup, err := p.SetTXT(context.Background(), "_acme-challenge.mgent.example.com", "val")
+	if err != nil || recs["rec1"]["name"] != "_acme-challenge.mgent.example.com" || recs["rec1"]["type"] != "TXT" {
 		t.Fatalf("SetTXT: %v %v", err, recs)
 	}
 	cleanup()
@@ -151,7 +151,7 @@ func TestCloudflare(t *testing.T) {
 	}
 	bad := newCloudflare("wrong")
 	bad.base = srv.URL
-	if _, err := bad.SetTXT(context.Background(), "_acme-challenge.multiclaude.example.com", "v"); err == nil || !strings.Contains(err.Error(), "Authentication error") {
+	if _, err := bad.SetTXT(context.Background(), "_acme-challenge.mgent.example.com", "v"); err == nil || !strings.Contains(err.Error(), "Authentication error") {
 		t.Fatalf("expected auth error, got %v", err)
 	}
 }

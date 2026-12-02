@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Signing in to Claude Code from the web UI. The runner only relays what a

@@ -1,29 +1,29 @@
-# MultiClaude on TrueNAS SCALE (24.10+): Apps → Discover Apps → ⋮ → "Install via YAML", paste this file.
+# mgent on TrueNAS SCALE (24.10+): Apps → Discover Apps → ⋮ → "Install via YAML", paste this file.
 # Full guide: deploy/TRUENAS.md
 #
 # Before installing:
-#  1. Create a dataset, e.g. /mnt/tank/apps/multiclaude, owned by user "apps" (568).
+#  1. Create a dataset, e.g. /mnt/tank/apps/mgent, owned by user "apps" (568).
 #  2. Edit the host path and the MC_* values below.
-# Updating: Apps → multiclaude → ⋮ → "Pull Image" (or Edit → Save), see the guide.
+# Updating: Apps → mgent → ⋮ → "Pull Image" (or Edit → Save), see the guide.
 services:
-  multiclaude:
+  mgent:
     # Releases: :latest follows the newest release; pin e.g. :0.2.0 to update only when you change it.
-    # Self-built image loaded with `make serve-image`: use multiclaude:latest + pull_policy: never.
-    image: ghcr.io/infernitytech/multiclaude:latest
+    # Self-built image loaded with `make serve-image`: use mgent:latest + pull_policy: never.
+    image: ghcr.io/infernitytech/mgent:latest
     pull_policy: always
-    container_name: multiclaude
+    container_name: mgent
     restart: unless-stopped
     user: "568:568"
     ports:
       - "8090:8090"     # plain HTTP for the LAN — do NOT forward this port on your router
       - "8943:8443"     # HTTPS — external TCP 8943 must reach NAS port 8943
     volumes:
-      - /mnt/tank/apps/multiclaude:/data
+      - /mnt/tank/apps/mgent:/data
     environment:
       TZ: Europe/Berlin
       # Name that points to your home connection. Users and runners use
-      # https://multiclaude.example.com:8943
-      MC_DOMAIN: multiclaude.example.com
+      # https://mgent.example.com:8943
+      MC_DOMAIN: mgent.example.com
       # Let's Encrypt certificate via the DNS challenge — works on any port.
       # cloudflare: an API token with Zone → DNS → Edit and Zone → Zone → Read
       # ionos:      an API key from developer.hosting.ionos.de as "prefix.secret"

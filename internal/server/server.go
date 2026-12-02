@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 
 	"golang.org/x/crypto/acme/autocert"
 )
@@ -80,7 +80,10 @@ func New(dataDir, addr, downloadDir string) (*Server, error) {
 	if err := os.MkdirAll(filepath.Join(dataDir, "repos"), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := openDB(filepath.Join(dataDir, "multiclaude.db"))
+	if err := renameOldDB(dataDir); err != nil {
+		return nil, err
+	}
+	db, err := openDB(filepath.Join(dataDir, "mgent.db"))
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +202,7 @@ func (s *Server) Run() error {
 		go func() { errc <- newSrv(s.Addr, httpHandler).ListenAndServe() }()
 		log.Printf("HTTP on %s", s.Addr)
 	}
-	log.Printf("MultiClaude server %s (data: %s)", proto.Version, s.DataDir)
+	log.Printf("mgent server %s (data: %s)", proto.Version, s.DataDir)
 	return <-errc
 }
 
@@ -542,4 +545,23 @@ func (s *Server) reapStale(cutoff int64) {
 	for _, id := range ids {
 		s.finishRun(id, proto.RunFinish{Status: "lost", Error: "machine went offline or was removed"})
 	}
+}
+
+// renameOldDB takes over the database of a server from before the rename
+// (MultiClaude). The server is not running, so its files can be moved.
+func renameOldDB(dataDir string) error {
+	old, cur := filepath.Join(dataDir, "multiclaude.db"), filepath.Join(dataDir, "mgent.db")
+	if _, err := os.Stat(cur); err == nil {
+		return nil
+	}
+	if _, err := os.Stat(old); err != nil {
+		return nil
+	}
+	for _, suffix := range []string{"-wal", "-shm", ""} { // the main file last: until then the old name stays complete
+		if err := os.Rename(old+suffix, cur+suffix); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("renaming the database to mgent.db: %w", err)
+		}
+	}
+	log.Printf("renamed the database %s to mgent.db", old)
+	return nil
 }

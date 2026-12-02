@@ -23,11 +23,11 @@ func (s *session) agentCommand(path string, args ...string) *exec.Cmd {
 	cmd := exec.Command(path, args...)
 	cmd.Dir = s.dir
 	cmd.Env = append(os.Environ(),
-		"MULTICLAUDE_RUN_ID="+s.a.RunID,
-		"MULTICLAUDE_SERVER="+s.r.cfg.Server,
-		"MULTICLAUDE_PROJECT="+s.a.ProjectSlug,
+		"MGENT_RUN_ID="+s.a.RunID,
+		"MGENT_SERVER="+s.r.cfg.Server,
+		"MGENT_PROJECT="+s.a.ProjectSlug,
 	)
-	// The artifact CLI (`multiclaude artifact …`) authenticates with the machine token.
+	// The artifact CLI (`mgent artifact …`) authenticates with the machine token.
 	cmd.Env = append(cmd.Env, "MC_TOKEN="+s.r.token,
 		"PATH="+filepath.Join(s.r.cfg.WorkDir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd.Env = append(cmd.Env, s.r.gitEnv()...) // git push/pull from the agent's shell is authenticated

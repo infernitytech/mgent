@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // The project assistant must reach a machine whose slots are all taken,

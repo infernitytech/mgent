@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // loadLoop reports the machine's utilisation every 10 seconds.

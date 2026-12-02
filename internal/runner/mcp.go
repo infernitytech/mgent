@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // ServeMCP runs a stdio MCP server that forwards the coordination tools to the
-// MultiClaude server. The agent CLIs launch it.
+// mgent server. The agent CLIs launch it.
 func ServeMCP(server, runID string, maxWait int, in io.Reader, out io.Writer) error {
 	server = strings.TrimRight(server, "/")
 	// Long timeout: ask_human may wait for a human answer (the server caps one
@@ -64,8 +64,8 @@ func ServeMCP(server, runID string, maxWait int, in io.Reader, out io.Writer) er
 			reply(req.ID, map[string]any{
 				"protocolVersion": p.ProtocolVersion,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "multiclaude", "version": proto.Version},
-				"instructions":    "Coordination tools for the MultiClaude agent swarm: issue board, project chat, machine list.",
+				"serverInfo":      map[string]any{"name": "mgent", "version": proto.Version},
+				"instructions":    "Coordination tools for the mgent agent swarm: issue board, project chat, machine list.",
 			})
 		case "ping":
 			reply(req.ID, map[string]any{})
@@ -119,7 +119,7 @@ func callServer(client *http.Client, server string, body []byte, maxWait int) pr
 		}
 		if err != nil {
 			if time.Now().After(deadline) {
-				return proto.AgentResult{Text: "MultiClaude server unreachable for 15 minutes: " + err.Error() + ". Continue without the coordination tools for now and try again later.", IsError: true}
+				return proto.AgentResult{Text: "mgent server unreachable for 15 minutes: " + err.Error() + ". Continue without the coordination tools for now and try again later.", IsError: true}
 			}
 			time.Sleep(wait)
 			wait = min(wait*2, 20*time.Second)

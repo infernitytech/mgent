@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // A message folded into the running turn leaves one message "pending" after

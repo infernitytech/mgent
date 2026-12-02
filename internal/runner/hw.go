@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 var probeTools = []string{

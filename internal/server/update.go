@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // The server checks GitHub releases so the UI can say when an update exists.
@@ -28,7 +28,7 @@ func latestRelease() string {
 func (s *Server) updateCheckLoop() {
 	repo := os.Getenv("MC_UPDATE_REPO")
 	if repo == "" {
-		repo = "infernitytech/multiclaude"
+		repo = "infernitytech/mgent"
 	}
 	if repo == "off" {
 		return

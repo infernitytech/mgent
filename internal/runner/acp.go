@@ -100,7 +100,7 @@ func (b acpBackend) run(s *session, messages []string) error {
 			return rpcFailure(b.name, err)
 		}
 		params := map[string]any{"cwd": s.dir, "mcpServers": []any{map[string]any{
-			"name": "multiclaude", "command": s.r.self, "args": s.mcpArgs(b.maxWait),
+			"name": "mgent", "command": s.r.self, "args": s.mcpArgs(b.maxWait),
 			"env": []any{map[string]string{"name": "MC_TOKEN", "value": s.r.token}},
 		}}}
 		var sess struct {
@@ -208,15 +208,15 @@ func acpTool(u acpUpdate, blocks []acpBlock) (string, map[string]any) {
 	if in == nil {
 		in = map[string]any{}
 	}
-	if t, ok := strings.CutPrefix(u.Title, "multiclaude-"); ok { // Copilot: server-tool
-		return "mcp__multiclaude__" + t, in
+	if t, ok := strings.CutPrefix(u.Title, "mgent-"); ok { // Copilot: server-tool
+		return "mcp__mgent__" + t, in
 	}
-	if t, ok := strings.CutPrefix(u.CallID, "mcp_multiclaude_"); ok { // Gemini: in the call id
+	if t, ok := strings.CutPrefix(u.CallID, "mcp_mgent_"); ok { // Gemini: in the call id
 		t, _, _ = strings.Cut(t, "__")
 		if len(in) == 0 {
 			in["description"] = u.Title
 		}
-		return "mcp__multiclaude__" + t, in
+		return "mcp__mgent__" + t, in
 	}
 	path := ""
 	if len(u.Places) > 0 {

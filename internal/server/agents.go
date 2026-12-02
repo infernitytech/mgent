@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Agent-to-agent communication. Every running session (run) is an "agent"

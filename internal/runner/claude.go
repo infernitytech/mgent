@@ -34,7 +34,7 @@ func (claudeBackend) run(s *session, messages []string) error {
 		return errors.New("Claude Code is not installed on this machine")
 	}
 	mcpCfg := map[string]any{"mcpServers": map[string]any{
-		"multiclaude": map[string]any{
+		"mgent": map[string]any{
 			"type":    "stdio",
 			"command": s.r.self,
 			"args":    s.mcpArgs(30 * time.Minute),

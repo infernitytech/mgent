@@ -19,7 +19,7 @@ import (
 
 // Artifact store: per-project files outside git — builds (as archives),
 // datasets, model checkpoints, large generated files. Agents use the
-// `multiclaude artifact` command in their shell (it authenticates with the
+// `mgent artifact` command in their shell (it authenticates with the
 // machine token); humans use the Artifacts tab. Files are streamed to disk,
 // so size is limited only by MC_ARTIFACT_MAX_GB (default 100) and free space.
 // A name is unique per project: uploading the same name replaces the file.

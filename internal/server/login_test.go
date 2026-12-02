@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 func TestClaudeLoginFlow(t *testing.T) {

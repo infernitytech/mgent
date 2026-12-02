@@ -428,7 +428,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 					break
 				}
 			}
-			h.Set("WWW-Authenticate", `Basic realm="MultiClaude", charset="UTF-8"`)
+			h.Set("WWW-Authenticate", `Basic realm="mgent", charset="UTF-8"`)
 			http.Error(w, "authentication required", 401)
 			return
 
@@ -600,7 +600,7 @@ func (s *Server) apiRunnerSetup(w http.ResponseWriter, r *http.Request) {
 		"join_token": tok,
 		"server":     base,
 		"install":    fmt.Sprintf("curl -fsSL %s/install.sh | sh -s -- --token %s", base, tok),
-		"manual":     fmt.Sprintf("multiclaude-runner enroll --server %s --token %s && multiclaude-runner run", base, tok),
+		"manual":     fmt.Sprintf("mgent-runner enroll --server %s --token %s && mgent-runner run", base, tok),
 	})
 }
 

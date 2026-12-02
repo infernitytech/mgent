@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // GPU scheduling.

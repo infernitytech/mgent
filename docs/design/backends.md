@@ -43,7 +43,7 @@ environment, and a login counts as available only if it was made for the backend
 **Privacy.** Client names and similar metadata sent to vendors are generic (Codex puts `clientInfo.name` in its user
 agent): never the project, machine or user name. Probes and tests run with an empty environment and a throwaway HOME.
 
-**Provisioning.** Order: explicit path, `PATH` and known locations, then `~/.multiclaude/tools/<backend>/<version>`.
+**Provisioning.** Order: explicit path, `PATH` and known locations, then `~/.mgent/tools/<backend>/<version>`.
 Missing ones are downloaded as npm registry tarballs over HTTPS (no npm needed), checked against the registry's
 sha512, unpacked into a new directory and switched atomically. Gemini also gets a private Node, checked against
 nodejs.org's checksums. Only backends enabled for the machine are downloaded. Installed CLIs are never modified.

@@ -25,7 +25,8 @@ func protectFromOOM(pid int) {
 	os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", pid), []byte(fmt.Sprint(agentOOMScore)), 0)
 }
 
-const runnerUnit = "multiclaude-runner.service"
+// (installed under the old name before the rename)
+var runnerUnits = []string{"mgent-runner.service", "multiclaude-runner.service"}
 
 // ensureOOMPolicy installs a drop-in with OOMPolicy=continue for the runner's
 // systemd user unit, so machines installed before this setting existed pick
@@ -39,11 +40,18 @@ func ensureOOMPolicy() {
 		return
 	}
 	unitDir := filepath.Join(home, ".config", "systemd", "user")
-	if _, err := os.Stat(filepath.Join(unitDir, runnerUnit)); err != nil {
+	runnerUnit := ""
+	for _, u := range runnerUnits {
+		if _, err := os.Stat(filepath.Join(unitDir, u)); err == nil {
+			runnerUnit = u
+			break
+		}
+	}
+	if runnerUnit == "" {
 		return // not our user unit (system service, container, …): leave it alone
 	}
 	dropIn := filepath.Join(unitDir, runnerUnit+".d", "oom.conf")
-	want := "# Written by multiclaude-runner: an out-of-memory kill of one agent's process\n" +
+	want := "# Written by mgent-runner: an out-of-memory kill of one agent's process\n" +
 		"# must not stop the runner and all other sessions.\n[Service]\nOOMPolicy=continue\n"
 	if b, err := os.ReadFile(dropIn); err == nil && string(b) == want {
 		return

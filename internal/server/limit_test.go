@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // A project's limit holds over all machines, counts work and review sessions

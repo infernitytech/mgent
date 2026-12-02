@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // agentCall handles MCP tool calls coming from Claude sessions (via the runner's MCP bridge).
@@ -267,7 +267,7 @@ func (s *Server) dispatchTool(c proto.AgentCall) (string, error) {
 		}
 		list, total, size := s.listArtifacts(p.ID, str("query"), str("prefix"), issue, 100)
 		if total == 0 {
-			return "No matching artifacts. Upload with: multiclaude artifact put <file-or-dir> [name] -m \"description\"", nil
+			return "No matching artifacts. Upload with: mgent artifact put <file-or-dir> [name] -m \"description\"", nil
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "%d artifact(s), %s in total%s:\n", total, humanBytes(size), map[bool]string{true: " (newest 100 shown)", false: ""}[total > len(list)])
@@ -281,7 +281,7 @@ func (s *Server) dispatchTool(c proto.AgentCall) (string, error) {
 			}
 			b.WriteString("\n")
 		}
-		b.WriteString("Download: multiclaude artifact get <name> [dest]")
+		b.WriteString("Download: mgent artifact get <name> [dest]")
 		return b.String(), nil
 
 	case "list_agents":

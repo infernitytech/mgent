@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 func TestParseAgents(t *testing.T) {

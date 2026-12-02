@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Questions: an agent asks the humans something (ask_human). The question

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 func (s *Server) projectFromReq(w http.ResponseWriter, r *http.Request) *Project {
@@ -296,7 +296,7 @@ func (s *Server) apiStopProject(w http.ResponseWriter, r *http.Request) {
 			s.finishRun(run.ID, proto.RunFinish{Status: "cancelled", Error: "project stopped"})
 		}
 	}
-	s.postMessage(p.ID, "multiclaude", "", fmt.Sprintf("⏸ %s stopped all work on the project: %d session(s) stopped, %d issue(s) moved to the backlog.", who, len(runs), moved))
+	s.postMessage(p.ID, "mgent", "", fmt.Sprintf("⏸ %s stopped all work on the project: %d session(s) stopped, %d issue(s) moved to the backlog.", who, len(runs), moved))
 	s.emit(event{Type: "projects"})
 	s.issueChanged(p.ID)
 	writeJSON(w, map[string]int{"stopped_runs": len(runs), "moved": moved})
@@ -315,7 +315,7 @@ func (s *Server) apiResumeProject(w http.ResponseWriter, r *http.Request) {
 	res, _ := s.db.Exec(`UPDATE issues SET status='todo', stopped=0, updated_at=? WHERE project_id=? AND stopped=1 AND status='backlog'`, now(), p.ID)
 	s.db.Exec(`UPDATE issues SET stopped=0 WHERE project_id=?`, p.ID)
 	k, _ := res.RowsAffected()
-	s.postMessage(p.ID, "multiclaude", "", fmt.Sprintf("▶ %s resumed the project: %d issue(s) back in To do.", who, k))
+	s.postMessage(p.ID, "mgent", "", fmt.Sprintf("▶ %s resumed the project: %d issue(s) back in To do.", who, k))
 	s.emit(event{Type: "projects"})
 	s.issueChanged(p.ID)
 	s.workAvailable()

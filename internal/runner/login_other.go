@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Signing in to the other agent CLIs. As with Claude, the runner only relays

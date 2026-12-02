@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	"multiclaude/internal/proto"
-	"multiclaude/internal/runner"
+	"mgent/internal/proto"
+	"mgent/internal/runner"
 )
 
 func env(k, def string) string {
@@ -32,14 +32,14 @@ func split(s string) []string {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `MultiClaude runner %s
+	fmt.Fprintf(os.Stderr, `mgent runner %s
 
 Usage:
-  multiclaude-runner enroll --server https://host --token mcj_…  register this machine once (stores credentials)
-  multiclaude-runner run    [--server URL] [options]             run the daemon (server taken from credentials)
-  multiclaude-runner doctor [--server URL] [options]             show detected hardware/agent CLIs and exit
-  multiclaude-runner artifact put|get|ls|rm …                    the project's artifact store (see: artifact help)
-  multiclaude-runner mcp    --server URL --run ID                (internal) MCP bridge used by the agent CLIs
+  mgent-runner enroll --server https://host --token mcj_…  register this machine once (stores credentials)
+  mgent-runner run    [--server URL] [options]             run the daemon (server taken from credentials)
+  mgent-runner doctor [--server URL] [options]             show detected hardware/agent CLIs and exit
+  mgent-runner artifact put|get|ls|rm …                    the project's artifact store (see: artifact help)
+  mgent-runner mcp    --server URL --run ID                (internal) MCP bridge used by the agent CLIs
 
 Options for run/doctor:
 `, proto.Version)
@@ -55,13 +55,13 @@ func main() {
 		os.Exit(runner.ArtifactCLI(os.Args[2:]))
 	}
 	fs := flag.NewFlagSet(sub, flag.ExitOnError)
-	server := fs.String("server", env("MC_SERVER", ""), "MultiClaude server URL")
+	server := fs.String("server", env("MC_SERVER", ""), "mgent server URL")
 	name := fs.String("name", env("MC_NAME", ""), "machine name (default: hostname)")
 	roles := fs.String("roles", env("MC_ROLES", "worker,reviewer"), "comma separated roles: worker,reviewer")
 	caps := fs.String("caps", env("MC_CAPS", ""), "extra capability tags, comma separated (e.g. unity,staging-db)")
 	conc := fs.Int("concurrency", 2, "max parallel agent sessions on this machine")
 	claude := fs.String("claude", env("MC_CLAUDE", ""), "path to the claude CLI (default: auto-detect)")
-	workdir := fs.String("workdir", env("MC_WORKDIR", ""), "work directory (default ~/.multiclaude)")
+	workdir := fs.String("workdir", env("MC_WORKDIR", ""), "work directory (default ~/.mgent)")
 	perm := fs.String("permission-mode", env("MC_PERMISSION_MODE", "bypassPermissions"), "Claude Code --permission-mode")
 	extra := fs.String("claude-args", env("MC_CLAUDE_ARGS", ""), "extra arguments passed to claude (space separated)")
 	maxWait := fs.Int("max-wait", 1800, "seconds one tool call may block (mcp subcommand)")

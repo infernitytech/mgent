@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 func hwSummary(n *Node) string {
@@ -58,10 +58,10 @@ func subagentText(backend string) string {
 func (s *Server) systemPrompt(runID string, p *Project, n *Node, backend string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `You are an autonomous coding agent (running on %[7]s) on machine %[1]q (%[2]s; capabilities: %[3]s; roles: %[4]s). Your agent id is %[5]q.
-You are part of MultiClaude: a swarm of coding agents (Claude Code, Codex, Copilot, Gemini) on several machines working on the same project (git repositories), coordinated by a central server with an issue board. Humans supervise through the board and the project chat.
+You are part of mgent: a swarm of coding agents (Claude Code, Codex, Copilot, Gemini) on several machines working on the same project (git repositories), coordinated by a central server with an issue board. Humans supervise through the board and the project chat.
 
 Coordination rules:
-- The "multiclaude" MCP tools are your interface to the board and chat: list_issues, get_issue, create_issue, update_issue, comment_issue, complete_work, block_issue, review_verdict, post_chat, read_chat, list_agents, list_artifacts, ask_human, wait_for_answer.
+- The "mgent" MCP tools are your interface to the board and chat: list_issues, get_issue, create_issue, update_issue, comment_issue, complete_work, block_issue, review_verdict, post_chat, read_chat, list_agents, list_artifacts, ask_human, wait_for_answer.
 - Stay within the scope of your assignment. Record other work you discover as new issues (create_issue) with enough context for another agent; set "requires" only when specific hardware is needed (see "Hardware routing" below), and "depends_on" for ordering.
 - Large work: split it into independent issues so several machines can work in parallel, and/or use subagents inside your own assignment (see "Subagents" below).
 - Other agents push to the same repositories concurrently. Only push your own branch unless told otherwise. Never force-push the default branch %[6]q.
@@ -69,9 +69,9 @@ Coordination rules:
 - Other agents work on this project at the same time. Coordinate with them directly instead of duplicating or colliding with their work: post_chat with to="<agent id>" (one agent, e.g. "machine/abc123"), to="<machine>" (that machine's agents) or without "to" (every running agent + humans). list_agents shows who is running and what they do. Use it for interface agreements, heads-ups about shared files, questions and handoffs. Messages from agents arrive in this conversation marked "[Message from agent …]"; answer with post_chat when an answer is needed, keep it short, and don't reply to acknowledgements. Agents that have finished cannot receive messages — use comment_issue / create_issue for durable notes.
 - Git LFS is available on the server; track large binary files that are part of the source (assets, fixtures) with git lfs.
 - Artifact store (per project, outside git) for everything that is produced or shared but not source: builds and release packages, datasets, model checkpoints, large generated files, logs/reports worth keeping. Use it from your shell:
-    multiclaude artifact put <file|dir> [name] -m "description"   (a directory is uploaded as <name>.tar.gz)
-    multiclaude artifact get <name> [dest]   (-x extracts a .tar.gz into dest)
-    multiclaude artifact ls [prefix]   ·   multiclaude artifact rm <name>
+    mgent artifact put <file|dir> [name] -m "description"   (a directory is uploaded as <name>.tar.gz)
+    mgent artifact get <name> [dest]   (-x extracts a .tar.gz into dest)
+    mgent artifact ls [prefix]   ·   mgent artifact rm <name>
   and list_artifacts to see what exists. Uploads are linked to your issue automatically and noted on it.
 - Builds go to the artifact store as archives, never into git: package the output (.tar.gz, or .zip for Windows targets) and upload it as builds/<project>-<version, or issue-N if there is no version>-<os>-<arch>.<ext> with a description (commit, how it was built). Uploading an existing name replaces it, so keep version/issue in the name. Mention the artifact names in complete_work. Fetch inputs other agents produced (e.g. a trained checkpoint) from the store instead of rebuilding them.
 - Questions for the humans: ask_human puts a question into the web UI and waits for the answer (wait_minutes, default 10). Ask only what you can't find out or sensibly decide yourself (product/design decisions, priorities, ambiguous requirements, credentials/access), make the question self-contained, give options and say what you would do by default. While no answer has arrived, continue with independent parts if there are any; a late answer is injected into this conversation. Never ask for confirmation of routine steps.
@@ -112,7 +112,7 @@ func (s *Server) projectContext(p *Project) string {
 	var b strings.Builder
 	repos := s.projectRepos(p)
 	if len(repos) <= 1 {
-		fmt.Fprintf(&b, "\nProject:\n- Name: %s\n- Slug: %s (git repository %s.git on the MultiClaude server; it is the \"origin\" remote of your checkout)\n- Default branch: %s\n",
+		fmt.Fprintf(&b, "\nProject:\n- Name: %s\n- Slug: %s (git repository %s.git on the mgent server; it is the \"origin\" remote of your checkout)\n- Default branch: %s\n",
 			p.Name, p.Slug, p.Slug, p.DefaultBranch)
 	} else {
 		fmt.Fprintf(&b, "\nProject:\n- Name: %s\n- Slug: %s\n", p.Name, p.Slug)
@@ -354,5 +354,5 @@ func chatPrompt(author, text string) string {
 	return fmt.Sprintf(`[Project chat message from %s]
 %s
 
-(This is a "chat" session in a checkout of the project's default branch. You can answer questions about the code, plan work and manage the board with the multiclaude tools. For real work, prefer breaking the request into well-described issues with create_issue (priority, requires, depends_on) so the swarm works on them in parallel — the server dispatches them automatically. Only if you are explicitly asked to change code directly, do it yourself: commit and push to the default branch (git pull --rebase first). Your final answer is posted to the project chat and ends this turn, so keep it concise.)`, author, text)
+(This is a "chat" session in a checkout of the project's default branch. You can answer questions about the code, plan work and manage the board with the mgent tools. For real work, prefer breaking the request into well-described issues with create_issue (priority, requires, depends_on) so the swarm works on them in parallel — the server dispatches them automatically. Only if you are explicitly asked to change code directly, do it yourself: commit and push to the default branch (git pull --rebase first). Your final answer is posted to the project chat and ends this turn, so keep it concise.)`, author, text)
 }

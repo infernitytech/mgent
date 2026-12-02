@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Which models a CLI offers depends on its version and on the account it is

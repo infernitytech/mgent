@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 type Config struct {
@@ -64,7 +64,14 @@ type Runner struct {
 func defaultWorkDir(dir string) string {
 	if dir == "" {
 		home, _ := os.UserHomeDir()
-		dir = filepath.Join(home, ".multiclaude")
+		dir = filepath.Join(home, ".mgent")
+		// Machines enrolled before the rename (MultiClaude) keep their state,
+		// checkouts and tools where they are.
+		if _, err := os.Stat(dir); err != nil {
+			if old := filepath.Join(home, ".multiclaude"); isDir(old) {
+				dir = old
+			}
+		}
 	}
 	return dir
 }
@@ -111,13 +118,15 @@ func New(cfg Config) (*Runner, error) {
 	if creds.Token != "" {
 		r.nodeID, r.token = creds.NodeID, creds.Token
 	}
-	// `multiclaude artifact …` in agent shells: a link to this binary on the session's PATH.
+	// `mgent artifact …` in agent shells: a link to this binary on the session's PATH.
 	bin := filepath.Join(cfg.WorkDir, "bin")
 	os.MkdirAll(bin, 0o755)
-	link := filepath.Join(bin, "multiclaude")
-	os.Remove(link)
-	if err := os.Symlink(self, link); err != nil {
-		log.Printf("could not create %s: %v", link, err)
+	for _, name := range []string{"mgent", "multiclaude"} { // (the old name for sessions resumed from before the rename)
+		link := filepath.Join(bin, name)
+		os.Remove(link)
+		if err := os.Symlink(self, link); err != nil {
+			log.Printf("could not create %s: %v", link, err)
+		}
 	}
 	return r, nil
 }
@@ -127,7 +136,7 @@ func (r *Runner) saveCredentials() error {
 	return os.WriteFile(filepath.Join(r.cfg.WorkDir, "credentials.json"), b, 0o600)
 }
 
-// gitEnv makes git (and git-lfs) send the node token to the MultiClaude server
+// gitEnv makes git (and git-lfs) send the node token to the mgent server
 // only, without writing it into any repository config.
 func (r *Runner) gitEnv() []string {
 	if r.token == "" {
@@ -202,7 +211,7 @@ func (r *Runner) register() error {
 	req := r.RegisterRequest()
 	if r.token == "" {
 		if r.cfg.JoinToken == "" {
-			return errors.New("this machine is not enrolled yet: run `multiclaude-runner enroll --server URL --token <join token>` (the command is shown under Machines → Add a machine)")
+			return errors.New("this machine is not enrolled yet: run `mgent-runner enroll --server URL --token <join token>` (the command is shown under Machines → Add a machine)")
 		}
 		req.JoinToken = r.cfg.JoinToken
 	}
@@ -488,13 +497,13 @@ func Enroll(cfg Config) error {
 	if err := r.register(); err != nil {
 		return err
 	}
-	fmt.Printf("Enrolled %s as machine %s. Start it with: multiclaude-runner run\n", r.cfg.Server, r.nodeID)
+	fmt.Printf("Enrolled %s as machine %s. Start it with: mgent-runner run\n", r.cfg.Server, r.nodeID)
 	return nil
 }
 
 // Doctor prints what the runner would report.
 func Doctor(cfg Config) {
-	fmt.Println("MultiClaude runner", proto.Version)
+	fmt.Println("mgent runner", proto.Version)
 	r, err := New(cfg)
 	if err != nil {
 		fmt.Println("ERROR:", err)
@@ -519,8 +528,13 @@ func Doctor(cfg Config) {
 	resp.Body.Close()
 	fmt.Println("Server reachable:", r.cfg.Server)
 	if r.token == "" {
-		fmt.Println("Not enrolled yet: run `multiclaude-runner enroll --server", r.cfg.Server, "--token <join token>`")
+		fmt.Println("Not enrolled yet: run `mgent-runner enroll --server", r.cfg.Server, "--token <join token>`")
 	} else {
 		fmt.Println("Enrolled as machine", r.nodeID)
 	}
+}
+
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
 }

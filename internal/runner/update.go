@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // maybeSelfUpdate follows server upgrades: when the server runs another
@@ -104,7 +104,7 @@ func (r *Runner) canSelfUpdate() bool {
 }
 
 func (r *Runner) selfUpdate(want string) error {
-	url := fmt.Sprintf("%s/download/multiclaude-runner-%s-%s", r.cfg.Server, runtime.GOOS, runtime.GOARCH)
+	url := fmt.Sprintf("%s/download/mgent-runner-%s-%s", r.cfg.Server, runtime.GOOS, runtime.GOARCH)
 	log.Printf("server runs %s, this runner %s: updating from %s", want, proto.Version, url)
 	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Get(url)
 	if err != nil {

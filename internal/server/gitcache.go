@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // Browsing a repository used to start several git processes per click, each

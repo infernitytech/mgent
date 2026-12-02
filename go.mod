@@ -1,4 +1,4 @@
-module multiclaude
+module mgent
 
 go 1.26.0
 

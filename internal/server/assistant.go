@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"multiclaude/internal/proto"
+	"mgent/internal/proto"
 )
 
 // The project assistant: one conversation per project for free-form

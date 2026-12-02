@@ -26,7 +26,7 @@ import (
 // identifies a repo on disk and in URLs.
 //
 // Each repo can be pushed to any number of mirrors (e.g. a public and a
-// private GitHub repo). MultiClaude stays the source of truth: mirrors are
+// private GitHub repo). mgent stays the source of truth: mirrors are
 // updated after every push/merge.
 
 const repoSchema = `
@@ -765,7 +765,7 @@ func (s *Server) pullMirror(id, pid int64, key, name string, primary bool, branc
 	if !primary {
 		where = name + "/" + branch
 	}
-	s.postMessage(pid, "multiclaude", "", fmt.Sprintf("⬇ Pulled %s new commit(s) from %s into `%s`. Agents: merge `%s` into your branch if you touch the same code.", n, strings.TrimSuffix(url, ".git"), where, branch))
+	s.postMessage(pid, "mgent", "", fmt.Sprintf("⬇ Pulled %s new commit(s) from %s into `%s`. Agents: merge `%s` into your branch if you touch the same code.", n, strings.TrimSuffix(url, ".git"), where, branch))
 	return nil
 }
 
@@ -783,7 +783,7 @@ func (s *Server) createSystemIssue(pid int64, title, body string) {
 		return
 	}
 	st, pr, labels := "todo", json.RawMessage(`"high"`), []string{"upstream"}
-	if _, err := s.createIssue(p, issueInput{Title: &title, Body: &body, Status: &st, Priority: &pr, Labels: &labels}, "multiclaude"); err != nil {
+	if _, err := s.createIssue(p, issueInput{Title: &title, Body: &body, Status: &st, Priority: &pr, Labels: &labels}, "mgent"); err != nil {
 		log.Printf("create issue %q: %v", title, err)
 	}
 }
