@@ -435,6 +435,54 @@ function modal(title, body, actions) {
   return close;
 }
 
+// The full form for a new issue (the board's quick add only takes a title).
+// prefill: { title, status, priority, labels, requires } e.g. from a half-typed quick add.
+function newIssueModal(slug, prefill = {}, onDone) {
+  const f = { status: prefill.status || "todo", priority: prefill.priority ?? 2, model: "" };
+  const title = h("input", { class: "title-input", placeholder: "Title", value: prefill.title || "" });
+  const body = h("textarea", { rows: 9, placeholder: "Description (markdown). Agents get this as their instructions: what to do, where, how to check it's done." });
+  const list = (ph, v) => h("input", { placeholder: ph, value: (v || []).join(", ") });
+  const labels = list("e.g. backend, ui", prefill.labels), requires = list("capabilities, e.g. gpu, gpus:2, vram:48, docker", prefill.requires), deps = list("issue numbers, e.g. 3, 7");
+  const statusSel = h("select", { style: { width: "auto" }, onchange: e => f.status = e.target.value },
+    STATUSES.filter(([s]) => s === "backlog" || s === "todo").map(([s, n]) => h("option", { value: s, selected: s === f.status }, n)));
+  const prio = h("div", { class: "seg" });
+  const drawPrio = () => prio.replaceChildren(...PRIOS.map((p, n) => h("button", { class: n === f.priority ? "on" : "", onclick: () => { f.priority = n; drawPrio(); } }, p)));
+  drawPrio();
+  const pm = projectBySlug(slug)?.model;
+  const agent = agentSpecEditor("", v => f.model = v, `project default${pm ? " (" + specLabel(pm) + ")" : ""}`);
+  const err = h("div", { class: "hint", style: { color: "var(--bad)" } });
+  const split = el => el.value.split(",").map(x => x.trim()).filter(Boolean);
+  let busy = false;
+  const create = async close => {
+    if (busy) return;
+    if (!title.value.trim()) { err.textContent = "The title is required."; title.focus(); return; }
+    busy = true;
+    try {
+      const i = await api("POST", `/api/projects/${slug}/issues`, {
+        title: title.value.trim(), body: body.value, status: f.status, priority: f.priority, labels: split(labels), requires: split(requires),
+        depends_on: deps.value.split(/[,\s]+/).map(x => parseInt(x.replace("#", ""))).filter(x => x > 0), model: f.model,
+      });
+      close(); toast(`Created #${i.number}`); onDone && onDone(i);
+    } catch (e) { err.textContent = e.message || String(e); } finally { busy = false; }
+  };
+  let closeFn;
+  const close = modal("New issue", h("div", { onkeydown: e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); create(closeFn); } } },
+    title,
+    h("div", { class: "props" },
+      h("div", { class: "k" }, "Status"), statusSel,
+      h("div", { class: "k" }, "Priority"), prio,
+      h("div", { class: "k" }, "Labels"), labels,
+      h("div", { class: "k", title: "Only machines with all these capabilities can claim the issue" }, "Requires"), requires,
+      h("div", { class: "k" }, "Depends on"), deps,
+      h("div", { class: "k", title: "Agent and model for this issue's sessions. Empty = the project's default, then the machine's." }, "Agent"), agent),
+    body, err),
+    c => { closeFn = c; return [h("span", { class: "hint", style: { marginRight: "auto", alignSelf: "center" } }, h("kbd", null, "Ctrl"), "+", h("kbd", null, "Enter"), " to create"),
+      h("button", { class: "btn", onclick: c }, "Cancel"), h("button", { class: "btn primary", onclick: () => create(c) }, "Create issue")]; });
+  $("#modal-root .modal")?.classList.add("wide");
+  setTimeout(() => { title.focus(); title.setSelectionRange(title.value.length, title.value.length); }, 0);
+  return close;
+}
+
 function checkGroup(items, selected, onChange) {
   const sel = new Set(selected);
   const wrap = h("div", { class: "checks" });
@@ -657,8 +705,9 @@ function boardView(info) {
   const el = h("div", { style: { display: "flex", flexDirection: "column", height: "100%" } },
     strip,
     h("div", { class: "row", style: { padding: "12px 20px 0" } }, filterIn,
-      h("span", { class: "hint" }, "Quick add: ", h("kbd", null, "n"), "  ·  ", h("code", null, "!high"), " priority  ", h("code", null, "#label"), "  ", h("code", null, "+gpu"), " requires capability"),
-      h("span", { class: "spacer" }), noMachines),
+      h("span", { class: "hint" }, "Quick add: ", h("kbd", null, "n"), " (full form: ", h("kbd", null, "N"), ")  ·  ", h("code", null, "!high"), " priority  ", h("code", null, "#label"), "  ", h("code", null, "+gpu"), " requires capability"),
+      h("span", { class: "spacer" }), noMachines,
+      can("write", slug) && h("button", { class: "btn primary small", title: "The full form: description, priority, labels, requirements, agent (Shift+N)", onclick: () => newIssueModal(slug, {}, load) }, "+ New issue")),
     h("div", { style: { flex: 1, minHeight: 0 } }, boardEl));
 
   let dragId = null;
@@ -753,7 +802,11 @@ function boardView(info) {
         await load();
       } finally { input.disabled = false; input.focus(); }
     });
-    return quick[status] = h("div", { class: "quick-add" }, input);
+    const more = h("button", { class: "icon-btn", title: "Open the full form (keeps what you typed)", onclick: () => {
+      const q = parseQuick(input.value);
+      newIssueModal(slug, { ...q, status }, () => { input.value = ""; load(); });
+    } }, "⤢");
+    return quick[status] = h("div", { class: "quick-add row", style: { gap: "4px" } }, input, more);
   }
 
   function renderStrip() {
@@ -809,6 +862,7 @@ function boardView(info) {
   const onKey = e => {
     if (e.target.matches("input,textarea,select") || e.metaKey || e.ctrlKey || S.drawer) return;
     if (e.key === "n") { e.preventDefault(); $("input[data-quick=todo]")?.focus(); }
+    if (e.key === "N" && can("write", slug) && !$("#modal-root").children.length) { e.preventDefault(); newIssueModal(slug, {}, load); }
     if (e.key === "/") { e.preventDefault(); filterIn.focus(); }
   };
   document.addEventListener("keydown", onKey);
@@ -845,7 +899,8 @@ function listView(info, params, archive) {
     h("div", { class: "row wrap", style: { marginBottom: "12px" } },
       !archive && statusSeg,
       inp("q", archive ? "Search the archive…  (#123 for a number)" : "Search…  (#123 for a number)", "320px"),
-      inp("label", "label", "140px"), inp("requires", "requires", "140px"), order),
+      inp("label", "label", "140px"), inp("requires", "requires", "140px"), order,
+      !archive && can("write", slug) && [h("span", { class: "spacer" }), h("button", { class: "btn primary small", onclick: () => newIssueModal(slug, {}, () => load()) }, "+ New issue")]),
     results, pager);
 
   function renderSeg() {
