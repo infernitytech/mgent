@@ -278,7 +278,11 @@ func (s *Server) readTool(p *Project, tool string, args map[string]json.RawMessa
 						to = " → " + n.Name
 					}
 				}
-				fmt.Fprintf(&b, "[%s] %s%s: %s\n", time.UnixMilli(m.CreatedAt).Format("01-02 15:04"), m.Author, to, m.Body)
+				who := m.Author
+				if m.Kind == scriptKind {
+					who += " (script on that machine)"
+				}
+				fmt.Fprintf(&b, "[%s] %s%s: %s\n", time.UnixMilli(m.CreatedAt).Format("01-02 15:04"), who, to, m.Body)
 			}
 			if b.Len() == 0 {
 				return "The chat is empty.", nil
@@ -347,7 +351,7 @@ func (s *Server) readTool(p *Project, tool string, args map[string]json.RawMessa
 var errNotRead = errors.New("not a read tool")
 
 func (s *Server) messages(pid int64, limit int) ([]Message, error) {
-	rows, err := s.db.Query(`SELECT id,project_id,author,target,body,created_at FROM (SELECT * FROM messages WHERE project_id=? ORDER BY id DESC LIMIT ?) ORDER BY id`, pid, limit)
+	rows, err := s.db.Query(`SELECT id,project_id,author,target,body,kind,created_at FROM (SELECT * FROM messages WHERE project_id=? ORDER BY id DESC LIMIT ?) ORDER BY id`, pid, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +359,7 @@ func (s *Server) messages(pid int64, limit int) ([]Message, error) {
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		rows.Scan(&m.ID, &m.ProjectID, &m.Author, &m.Target, &m.Body, &m.CreatedAt)
+		rows.Scan(&m.ID, &m.ProjectID, &m.Author, &m.Target, &m.Body, &m.Kind, &m.CreatedAt)
 		out = append(out, m)
 	}
 	return out, nil

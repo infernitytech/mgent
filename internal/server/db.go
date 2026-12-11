@@ -154,6 +154,7 @@ func openDB(path string) (*sql.DB, error) {
 		`ALTER TABLE runs ADD COLUMN backend TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN agent_models TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN max_runs INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migration %q: %w", m, err)
@@ -394,6 +395,7 @@ type Message struct {
 	Author    string `json:"author"`
 	Target    string `json:"target"`
 	Body      string `json:"body"`
+	Kind      string `json:"kind,omitempty"` // "script": posted by a script with a machine token
 	CreatedAt int64  `json:"created_at"`
 }
 

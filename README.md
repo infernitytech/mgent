@@ -191,6 +191,34 @@ mgent artifact rm datasets/old.parquet
 - Files live in `<data>/artifacts/<project-id>/`. The size limit per file is 100 GB; change it with `MC_ARTIFACT_MAX_GB`. Deleting a project moves its artifacts to the trash folder.
 - Behind a reverse proxy, allow large request bodies (e.g. nginx `client_max_body_size 0;`).
 
+### Status messages from scripts on a machine
+
+Scripts on an enrolled machine (a deploy hook, a cron job) can post to the chat of a project the machine is assigned to, with the machine's own token:
+
+```sh
+mgent chat post --project sharplight "deployed $(git rev-parse --short HEAD)"
+echo "deploy FAILED at step migrate: $err" | mgent chat post --project sharplight -
+mgent chat post --to fedora-ws/3f2a "staging DB is back"     # only that agent (or --to <machine>: that machine's agents)
+```
+
+`mgent` is a link to `mgent-runner` in `~/.local/bin` (created by the installer, or by the runner when it starts; `mgent-runner chat post …` works too). The token is read from `~/.mgent/credentials.json` (or `~/.multiclaude/`); in agent sessions the project comes from `MGENT_PROJECT`, elsewhere pass `--project`. The command exits with 0 when posted, 1 when the server refuses (the error is printed), 2 for usage errors.
+
+Without the CLI:
+
+```sh
+curl -X POST -H "Authorization: Bearer $(jq -r .token ~/.mgent/credentials.json)" -H "Content-Type: application/json" \
+  -d '{"message":"deployed v1.2"}' https://<server>/api/runner/projects/sharplight/chat
+# → 201 {"id": 123, "delivery": "posted and delivered live to: …"}
+```
+
+`POST /api/projects/<slug>/chat` accepts the same request. Body: `message` (required) and `to` (optional: an agent id like `fedora-ws/3f2a` or a machine name). Other fields, such as an author, are ignored.
+
+- The message appears under the machine's name, marked ⚙️ **machine script**, live in the web UI, and is injected into the project's running agent sessions (or only the `to` recipient) like an agent's `post_chat`. It doesn't start new sessions and isn't sent to the project assistant.
+- Write only: the machine token gives no chat reading, issues, projects or admin through this.
+- Limits: 1–4000 characters per message (400 otherwise), 30 messages per machine per hour (429 with `Retry-After`).
+- 403 for a project the machine isn't assigned to, 401 for a bad token or a removed machine.
+- Each message is logged on the server: `audit: chat message <id> from machine <name> (<id>) to project <slug>, …`.
+
 ### Machines with several GPUs
 
 Every GPU is detected individually: model, memory, device number, architecture (Blackwell, Hopper, Ada Lovelace, CDNA3, …), compute capability (`sm_120`) or AMD target (`gfx942`), and driver. The runner also reports the CUDA version the driver supports, the CUDA toolkit (`nvcc`), the ROCm version and CPU instruction sets (AVX-512, AMX, SVE, …). Agents see all of this for their own machine and for every other machine. GPUs are handed out **exclusively per session**, so several GPU agents can run on one machine without fighting over a card:

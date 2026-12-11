@@ -314,6 +314,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/runner/load", s.runnerLoad)
 	m.HandleFunc("POST /api/runner/claude-login", s.runnerLogin)
 	m.HandleFunc("POST /api/runner/backends", s.runnerBackends)
+	m.HandleFunc("POST /api/runner/projects/{slug}/chat", s.machineChat)
+	m.HandleFunc("POST /api/projects/{slug}/chat", s.machineChat)
 
 	// Runner distribution
 	m.HandleFunc("GET /install.sh", s.installScript)
@@ -322,6 +324,10 @@ func (s *Server) routes(m *http.ServeMux) {
 	sub, _ := fs.Sub(webFS, "web")
 	files := http.FileServer(http.FS(sub))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			httpErr(w, 404, "no such API endpoint or method")
+			return
+		}
 		// SPA: anything that isn't a static asset gets index.html
 		if r.URL.Path != "/" && !strings.Contains(filepath.Base(r.URL.Path), ".") {
 			r.URL.Path = "/"

@@ -1213,11 +1213,13 @@ function chatView(info) {
     if (m.author === "system") return h("div", { class: "msg system" }, m.body);
     const human = m.author === "human";
     const assistant = m.author.startsWith("assistant@");
+    const script = m.kind === "script";
     let to = "";
     if (m.target === "assistant") to = " → project assistant";
     else if (m.target && !m.target.startsWith("reply:")) to = " → " + nodeName(m.target);
-    return h("div", { class: "msg " + (human ? "human" : assistant ? "agent assistant" : "agent") },
-      h("div", { class: "who" }, h("b", null, human ? "You" : assistant ? "🧭 Project assistant" : "🤖 " + m.author),
+    return h("div", { class: "msg " + (human ? "human" : assistant ? "agent assistant" : script ? "agent script" : "agent") },
+      h("div", { class: "who" }, h("b", null, human ? "You" : assistant ? "🧭 Project assistant" : script ? "⚙️ " + m.author : "🤖 " + m.author),
+        script ? h("span", { class: "hint", title: "Posted by a script on this machine with its machine token, not by an agent" }, "machine script") : null,
         assistant ? h("span", null, "on " + m.author.slice(10)) : null, to, h("span", null, ago(m.created_at)),
         m.target.startsWith("reply:") && link(`/runs/${m.target.slice(6)}`, "session")),
       h("div", { class: "bubble md", html: md(m.body) }),

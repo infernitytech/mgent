@@ -475,6 +475,15 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		case isArtifactPath(p) && bearer(r) != "" && s.nodeByToken(bearer(r)) != "":
 			ctx = context.WithValue(ctx, ctxNode, s.nodeByToken(bearer(r)))
 
+		// a machine's scripts post to the chat (write only, see machinechat.go)
+		case isMachineChatPath(p) && r.Method == "POST" && strings.HasPrefix(bearer(r), "mcn_"):
+			id := s.nodeByToken(bearer(r))
+			if id == "" {
+				unauthorized(w, "invalid or revoked machine token")
+				return
+			}
+			ctx = context.WithValue(ctx, ctxNode, id)
+
 		// UI API: session cookie, or an access token (Bearer) for agents and scripts
 		case strings.HasPrefix(p, "/api/"):
 			a := s.accessToken(bearer(r))

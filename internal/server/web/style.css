@@ -327,6 +327,7 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border2
 .assistant-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 24px; border-bottom: 1px solid var(--border); background: var(--panel); font-size: 13px; }
 .assistant-bar .grow { min-width: 200px; }
 .msg.assistant .bubble { border-left: 3px solid var(--accent); }
+.msg.script .bubble { border-left: 3px solid var(--muted); font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; }
 
 /* GitHub issues */
 .gh-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; margin: 6px 0; padding: 8px 10px; font-size: 12.5px; background: var(--panel2); border: 1px solid var(--border); border-radius: 7px; }

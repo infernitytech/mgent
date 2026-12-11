@@ -130,6 +130,14 @@ func New(cfg Config) (*Runner, error) {
 			log.Printf("could not create %s: %v", link, err)
 		}
 	}
+	// `mgent chat post …` for scripts on this machine: an "mgent" link next to
+	// the installed runner (~/.local/bin), unless something else has the name.
+	if filepath.Base(self) == "mgent-runner" {
+		link := filepath.Join(filepath.Dir(self), "mgent")
+		if _, err := os.Lstat(link); os.IsNotExist(err) {
+			os.Symlink("mgent-runner", link)
+		}
+	}
 	return r, nil
 }
 

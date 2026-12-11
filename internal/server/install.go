@@ -66,6 +66,8 @@ echo "Downloading runner for $os/$arch ..."
 curl -fsSL "$SERVER/download/mgent-runner-$os-$arch" -o "$BIN_DIR/mgent-runner.tmp"
 chmod +x "$BIN_DIR/mgent-runner.tmp"
 mv "$BIN_DIR/mgent-runner.tmp" "$BIN_DIR/mgent-runner"
+# "mgent chat post ...", "mgent artifact ..." for scripts on this machine
+if [ ! -e "$BIN_DIR/mgent" ] || [ -L "$BIN_DIR/mgent" ]; then ln -sf mgent-runner "$BIN_DIR/mgent"; fi
 
 command -v git >/dev/null || echo "WARNING: git is not installed" >&2
 command -v git-lfs >/dev/null || echo "WARNING: git-lfs is not installed (needed for LFS files)" >&2

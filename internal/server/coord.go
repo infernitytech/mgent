@@ -96,8 +96,12 @@ func (s *Server) addComment(issueID int64, author, body string) (id int64) {
 }
 
 func (s *Server) postMessage(pid int64, author, target, body string) Message {
-	m := Message{ProjectID: pid, Author: author, Target: target, Body: body, CreatedAt: now()}
-	res, err := s.db.Exec(`INSERT INTO messages(project_id,author,target,body,created_at) VALUES(?,?,?,?,?)`, pid, author, target, body, m.CreatedAt)
+	return s.postMessageKind(pid, author, target, body, "")
+}
+
+func (s *Server) postMessageKind(pid int64, author, target, body, kind string) Message {
+	m := Message{ProjectID: pid, Author: author, Target: target, Body: body, Kind: kind, CreatedAt: now()}
+	res, err := s.db.Exec(`INSERT INTO messages(project_id,author,target,body,kind,created_at) VALUES(?,?,?,?,?,?)`, pid, author, target, body, kind, m.CreatedAt)
 	if err == nil {
 		m.ID, _ = res.LastInsertId()
 	}

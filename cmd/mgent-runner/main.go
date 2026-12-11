@@ -39,6 +39,7 @@ Usage:
   mgent-runner run    [--server URL] [options]             run the daemon (server taken from credentials)
   mgent-runner doctor [--server URL] [options]             show detected hardware/agent CLIs and exit
   mgent-runner artifact put|get|ls|rm …                    the project's artifact store (see: artifact help)
+  mgent-runner chat post [--to X] [--project SLUG] <msg|-> post a status message to the project chat (see: chat help)
   mgent-runner mcp    --server URL --run ID                (internal) MCP bridge used by the agent CLIs
 
 Options for run/doctor:
@@ -53,6 +54,9 @@ func main() {
 	sub := os.Args[1]
 	if sub == "artifact" || sub == "artifacts" {
 		os.Exit(runner.ArtifactCLI(os.Args[2:]))
+	}
+	if sub == "chat" {
+		os.Exit(runner.ChatCLI(os.Args[2:]))
 	}
 	fs := flag.NewFlagSet(sub, flag.ExitOnError)
 	server := fs.String("server", env("MC_SERVER", ""), "mgent server URL")
