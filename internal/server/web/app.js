@@ -259,7 +259,8 @@ function renderSidebar() {
     h("div", { class: "sidebar-foot" },
       h("div", { class: "row", style: { gap: "6px", marginBottom: "4px" } }, "👤 ", h("b", null, S.user ? S.user.username : ""),
         S.user && S.user.role !== "admin" ? h("span", { class: "chip", title: "Your access on projects not listed separately: " + ROLE_NAME[S.user.role] }, S.user.role === "write" ? "read & write" : S.user.role === "read" ? "read only" : "per project") : null,
-        h("a", { href: "#", style: { marginLeft: "auto" }, onclick: async e => { e.preventDefault(); await api("POST", "/api/logout"); location.href = "/"; } }, "Log out")),
+        h("a", { href: "#", style: { marginLeft: "auto" }, title: "Change your password", onclick: e => { e.preventDefault(); changePasswordModal(); } }, "Password"),
+        h("a", { href: "#", onclick: async e => { e.preventDefault(); await api("POST", "/api/logout"); location.href = "/"; } }, "Log out")),
       h("span", null, `${S.overview.version || ""} · spent ${money(S.overview.total_cost_usd)}`),
       S.overview.latest_version ? h("div", null, h("a", { href: "https://github.com/infernitytech/mgent/releases", target: "_blank", rel: "noopener" }, `⬆ ${S.overview.latest_version} available`)) : null),
   ]);
@@ -1949,12 +1950,15 @@ function machinesView() {
           state, h("span", { class: "spacer" }),
           canLogin ? h("button", { class: "btn small" + (b.auth === "none" ? " primary" : " ghost"), title: "You sign in here in your browser", onclick: () => loginModal(n, b.id) }, b.auth === "none" ? "Sign in" : "Sign in again") : null),
         b.enabled && b.account ? h("div", { class: "hint" }, b.account) : null,
+        b.enabled && b.limit ? limitLine(b, () => set({ clear_limit: true })) : null,
         b.enabled && b.error && !b.path ? h("div", { class: "hint", style: { color: "var(--bad)" } }, b.error) : null,
         b.enabled && b.id !== "claude" ? h("label", { class: "toggle hint", title: "Off: the CLI gets a configuration of its own, and agents only use the account you sign in with here. On: agents act with whatever account the machine's user is logged in with." },
           h("input", { type: "checkbox", checked: b.existing, onchange: e => { if (e.target.checked && !confirm(`Let agents use the ${label} login (and API keys) of the user on ${n.name}?`)) { e.target.checked = false; return; } set({ existing: e.target.checked }); } }), "use this machine's own login") : null);
     };
+    const limited = (n.backends || []).filter(b => b.enabled && b.limit && !b.limit.warning);
     return h("div", { class: "card pad machine" },
       h("div", { class: "hdr" }, h("span", { class: "dot " + (n.online ? (n.active.length ? "busy" : "on") : "") }), h("h3", null, n.name),
+        limited.length ? h("span", { class: "chip bad", title: limited.map(b => `${AGENTS[b.id]}: ${b.limit.message}`).join("\n") }, `⚠ ${limited.map(b => AGENTS[b.id]).join(", ")} limit`) : null,
         h("span", { class: "hint", title: "Sessions using this machine's parallel-agent slots (the project assistant doesn't take one)" }, n.online ? (n.active.length ? `${slotRuns(n).length}/${n.max_conc} busy` : "idle") : `offline · seen ${ago(n.last_seen)}`),
         versionChip(n),
         h("span", { class: "spacer" }),
@@ -2042,6 +2046,31 @@ function accessModal(title, value, levels, maxFor, save) {
   modal(title, h("div", { style: { minWidth: "460px" } }, accessEditor(cur, levels, maxFor, v => cur = v)),
     close => [h("button", { class: "btn", onclick: close }, "Cancel"),
       h("button", { class: "btn primary", onclick: async () => { await save(cur); close(); } }, "Save")]);
+}
+
+// limitLine: an upstream usage limit an agent on a machine ran into.
+function limitLine(b, clear) {
+  const l = b.limit, until = l.resets_at ? new Date(l.resets_at) : null;
+  const when = until ? (until - Date.now() < 86400e3 ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : until.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })) : "";
+  return h("div", { class: "hint", style: { color: l.warning ? "var(--warn)" : "var(--bad)", display: "flex", gap: "6px", alignItems: "baseline", flexWrap: "wrap" } },
+    h("span", { title: `seen ${ago(l.at)}` }, (l.warning ? "⚠ " : "⛔ ") + l.message),
+    l.warning ? (until ? h("span", null, `· resets ${when}`) : null)
+      : h("span", null, until ? `· no new sessions until ${when}` : "· no new sessions for now (tried again within the hour)"),
+    l.warning ? null : h("a", { href: "#", title: "Send work to it again now, e.g. after upgrading the plan", onclick: e => { e.preventDefault(); clear(); } }, "try again now"));
+}
+
+function changePasswordModal() {
+  const pw = (ph, ac) => h("input", { type: "password", placeholder: ph, autocomplete: ac });
+  const cur = pw("Current password", "current-password"), np = pw("New password (min. 8 characters)", "new-password"), np2 = pw("Repeat new password", "new-password");
+  modal(`Change password of ${S.user.username}`, h("div", { style: { display: "grid", gap: "8px", minWidth: "340px" } }, cur, np, np2,
+    h("div", { class: "hint" }, "Your other browser sessions are logged out; this one stays signed in. Access tokens keep working.")),
+    close => [h("button", { class: "btn", onclick: close }, "Cancel"),
+      h("button", { class: "btn primary", onclick: async () => {
+        if (np.value.length < 8) return toast("The new password needs at least 8 characters", true);
+        if (np.value !== np2.value) return toast("The new passwords don't match", true);
+        await api("PATCH", `/api/users/${S.user.id}`, { current: cur.value, password: np.value });
+        close(); toast("Password changed — other sessions were logged out");
+      } }, "Change password")]);
 }
 
 function accountView() {

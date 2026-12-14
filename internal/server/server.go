@@ -61,6 +61,7 @@ type Server struct {
 	logins  map[string]*nodeLogin // node id → latest sign-in (in memory only)
 
 	claimMu sync.Mutex // one claimWork at a time, for limits that span machines
+	limitMu sync.Mutex // agents' usage limits (read-modify-write of nodes.backend_limits)
 
 	internalToken string // lets the server talk to its own git endpoint
 }

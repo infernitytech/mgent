@@ -45,6 +45,7 @@ type NodeBackend struct {
 	Enabled  bool `json:"enabled"`
 	Existing bool `json:"existing"` // may use a login that already exists on the machine
 	Usable   bool `json:"usable"`   // sessions can run on it
+	Limit    *BackendLimit `json:"limit,omitempty"` // an upstream usage limit it ran into, while it holds
 }
 
 // backendsFor combines what a machine reported with what the humans set.

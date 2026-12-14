@@ -204,7 +204,7 @@ func (s *Server) apiCreateRepo(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, err.Error())
 		return
 	}
-	in.Name = strings.ToLower(strings.TrimSpace(in.Name))
+	in.Name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(in.Name)), ".git")
 	if !slugRe.MatchString(in.Name) || in.Name == p.Slug {
 		httpErr(w, 400, "invalid repository name (lowercase letters, digits, . _ -; not the project slug)")
 		return

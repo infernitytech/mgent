@@ -298,6 +298,9 @@ func (s *Server) waitReason(p *Project, i *Issue, machines []*Node, running map[
 	}
 	if len(withAgent) == 0 {
 		what := firstNonEmpty(specText(spec), "any agent")
+		if note := limitNote(capable); note != "" {
+			return note
+		}
 		return fmt.Sprintf("no machine that can take it has %s installed, enabled and signed in (%s)", what, names(capable))
 	}
 	capable = withAgent

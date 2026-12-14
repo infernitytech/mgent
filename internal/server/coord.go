@@ -322,6 +322,12 @@ func (s *Server) runnerEvents(w http.ResponseWriter, r *http.Request) {
 		s.emit(event{Type: "run_event", RunID: id, ProjectID: run.ProjectID,
 			Data: map[string]any{"id": eid, "ts": t, "type": e.Type, "data": json.RawMessage(e.Data)}})
 		s.trackActivity(run, e.Type, e.Data)
+		if l, clear := limitFromEvent(e.Type, e.Data); l != nil {
+			l.RunID = id
+			s.setBackendLimit(run.NodeID, run.Backend, l)
+		} else if clear {
+			s.clearLimitAfterSuccess(run.NodeID, run.Backend)
+		}
 
 		var m struct {
 			Type      string  `json:"type"`
@@ -668,6 +674,13 @@ func (s *Server) finishRun(id string, fin proto.RunFinish) {
 	if fin.Status == "" {
 		fin.Status = "failed"
 	}
+	if fin.Status == "failed" {
+		if l := limitFromText(firstNonEmpty(fin.Error, fin.Result)); l != nil {
+			l.RunID = id
+			s.setBackendLimit(run.NodeID, run.Backend, l)
+		}
+	}
+	limited := fin.Status == "failed" && s.runHitLimit(run.NodeID, run.Backend, id)
 	s.db.Exec(`UPDATE runs SET status=?, ended_at=?, session_id=CASE WHEN ?<>'' THEN ? ELSE session_id END, result=?, error=? WHERE id=?`,
 		fin.Status, now(), fin.SessionID, fin.SessionID, fin.Result, fin.Error, id)
 	defer func() {
@@ -710,12 +723,16 @@ func (s *Server) finishRun(id string, fin proto.RunFinish) {
 			s.addComment(issue.ID, "mgent", comment)
 		}
 	}
-	if fin.Status == "lost" || fin.Status == "cancelled" {
+	if fin.Status == "lost" || fin.Status == "cancelled" || (limited && !run.Completed && run.Verdict == "") {
 		back := "todo"
 		if run.Kind == "review" {
 			back = "review"
 		}
-		release(back, 0, fmt.Sprintf("Run on %s ended (%s): %s — returned to the queue.", run.NodeName, fin.Status, fin.Error))
+		why := fin.Status
+		if limited {
+			why = backendLabels[firstNonEmpty(run.Backend, "claude")] + " usage limit"
+		}
+		release(back, 0, fmt.Sprintf("Run on %s ended (%s): %s — returned to the queue.", run.NodeName, why, firstNonEmpty(fin.Error, fin.Result)))
 		return
 	}
 	failNote := func(what string) string {

@@ -869,8 +869,9 @@ func (s *Server) apiUpdateNode(w http.ResponseWriter, r *http.Request) {
 		Name         *string   `json:"name"`
 		WorkspaceDir *string   `json:"workspace_dir"` // "" = use the server-wide default
 		Backends     map[string]struct {
-			Enabled  *bool `json:"enabled"`
-			Existing *bool `json:"existing"`
+			Enabled    *bool `json:"enabled"`
+			Existing   *bool `json:"existing"`
+			ClearLimit bool  `json:"clear_limit"` // try it again before the limit's reset
 		} `json:"backends"`
 	}
 	if err := readJSON(r, &in); err != nil {
@@ -883,6 +884,9 @@ func (s *Server) apiUpdateNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.setNodeBackend(n, id, b.Enabled, b.Existing)
+		if b.ClearLimit {
+			s.setBackendLimit(n.ID, id, nil)
+		}
 	}
 	if in.Paused != nil {
 		s.db.Exec(`UPDATE nodes SET paused=? WHERE id=?`, *in.Paused, n.ID)

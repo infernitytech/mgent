@@ -256,10 +256,7 @@ func (s *Server) routeProject(p string) (pid int64, ok bool) {
 		s.db.QueryRow(`SELECT project_id FROM questions WHERE id=?`, seg[2]).Scan(&pid)
 		return pid, true
 	case len(seg) >= 2 && seg[0] == "git":
-		key := strings.TrimPrefix(p, "/git/")
-		if i := strings.Index(key, ".git"); i > 0 {
-			key = key[:i]
-		}
+		key, _, _ := splitGitPath(strings.TrimPrefix(p, "/git/"))
 		slug, _, _ := strings.Cut(key, "/")
 		return bySlug(slug)
 	}

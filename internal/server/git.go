@@ -177,15 +177,8 @@ func (s *Server) importLFS(slug, url string, gitOpts []string) {
 // ---- smart HTTP ---------------------------------------------------------
 
 func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/git/")
-	idx := strings.Index(rest, ".git")
-	if idx <= 0 {
-		http.NotFound(w, r)
-		return
-	}
-	slug := rest[:idx]
-	sub := rest[idx+4:]
-	if !validRepoKey(slug) {
+	slug, sub, ok := splitGitPath(strings.TrimPrefix(r.URL.Path, "/git/"))
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -222,6 +215,23 @@ func (s *Server) handleGit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.ServeHTTP(w, r)
+}
+
+// splitGitPath splits "<key>.git<sub>" (the part after /git/) into the repo
+// key and the git sub-path. Names may themselves contain ".git" (web.git,
+// site.github.io), so the split is at the last ".git" that ends a path segment
+// and leaves a valid key: git's sub-paths never contain such a segment.
+func splitGitPath(rest string) (key, sub string, ok bool) {
+	for i := len(rest); i > 0; {
+		i = strings.LastIndex(rest[:i], ".git")
+		if i <= 0 {
+			break
+		}
+		if end := i + 4; (end == len(rest) || rest[end] == '/') && validRepoKey(rest[:i]) {
+			return rest[:i], rest[end:], true
+		}
+	}
+	return "", "", false
 }
 
 func mustLookPath(name string) string {
