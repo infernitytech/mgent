@@ -187,6 +187,9 @@ func (r *Runner) inspectTool(id string) proto.BackendInfo {
 		in.Version = strings.TrimRight(versionRe.FindString(v), ".")
 	}
 	in.Auth, in.AuthText, in.Account = r.authState(tools[id], in.Path)
+	if id == "claude" {
+		in.TokenID = claudeTokenID()
+	}
 	in.Models = r.knownModels(in)
 	return in
 }

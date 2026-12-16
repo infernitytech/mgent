@@ -124,3 +124,77 @@ func TestBackendLimitDispatch(t *testing.T) {
 		t.Fatal("expired limit holds")
 	}
 }
+
+// A limit belongs to the account it was seen on: another one on the same machine
+// neither shows it nor is held back by it.
+func TestBackendLimitBelongsToAccount(t *testing.T) {
+	s, err := New(t.TempDir(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.db.Exec(`INSERT INTO nodes(id,name,roles,max_conc,last_seen) VALUES('n1','n1','["worker"]',2,?)`, now())
+	signIn := func(text, account, tokenID string) {
+		s.storeBackends("n1", []proto.BackendInfo{{ID: "claude", Path: "/x", Auth: proto.AuthOK, AuthText: text, Account: account, TokenID: tokenID}})
+	}
+	shown := func() string {
+		n, err := s.node("n1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(jsonStr(n), "c0ffee") {
+			t.Errorf("the token's hash goes to the browser: %s", jsonStr(n))
+		}
+		if l := n.Backends[0].Limit; l != nil {
+			return l.Message
+		}
+		return ""
+	}
+	week := now() + 7*24*3600_000
+	const env = "CLAUDE_CODE_OAUTH_TOKEN env"
+	type login [3]string
+	for _, c := range []struct {
+		name      string
+		seen, now login
+		kept      bool
+	}{
+		{"another account", login{"subscription", "jane@example.com"}, login{"subscription", "joe@example.com"}, false},
+		{"a token instead of the sign-in", login{"subscription", "jane@example.com"}, login{env, "jane@example.com", "c0ffee01"}, false},
+		{"another token", login{env, "", "c0ffee01"}, login{env, "", "c0ffee02"}, false},
+		{"the same account", login{"subscription", "jane@example.com"}, login{"subscription", "jane@example.com"}, true},
+		{"the same token", login{env, "", "c0ffee01"}, login{env, "", "c0ffee01"}, true},
+		{"nothing reported yet", login{"subscription", "jane@example.com"}, login{}, true},
+		{"a runner that starts to report the token", login{env}, login{env, "", "c0ffee01"}, true},
+		{"an older runner again", login{env, "", "c0ffee01"}, login{env}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, l := range []BackendLimit{{Message: "77% used", Warning: true}, {Message: "Weekly limit reached"}} {
+				s.setBackendLimit("n1", "claude", nil)
+				signIn(c.seen[0], c.seen[1], c.seen[2])
+				first := l
+				first.ResetsAt, first.At = week, now()
+				s.setBackendLimit("n1", "claude", &first)
+				if shown() != l.Message {
+					t.Fatalf("on its own account: %q", shown())
+				}
+				signIn(c.now[0], c.now[1], c.now[2])
+				if (shown() == l.Message) != c.kept {
+					t.Errorf("%q: shown %q, want it kept: %v", l.Message, shown(), c.kept)
+				}
+				if n, _ := s.node("n1"); n.usable("claude") == (c.kept && !l.Warning) {
+					t.Errorf("%q: usable %v", l.Message, n.usable("claude"))
+				}
+				// The next account's own warning shows, whatever the one before ran into.
+				s.setBackendLimit("n1", "claude", &BackendLimit{Message: "80% used", ResetsAt: week, At: now(), Warning: true})
+				if want := !c.kept || l.Warning; (shown() == "80% used") != want {
+					t.Errorf("%q, then a warning: %q", l.Message, shown())
+				}
+			}
+		})
+	}
+
+	// Stored by a server that did not note the account: holds as before.
+	s.db.Exec(`UPDATE nodes SET backend_limits=? WHERE id='n1'`, jsonStr(map[string]any{"claude": map[string]any{"message": "old", "resets_at": week, "at": now()}}))
+	if shown() != "old" {
+		t.Errorf("a limit without an account: %q", shown())
+	}
+}

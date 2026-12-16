@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -277,6 +278,17 @@ func ClaudeAuth() string {
 		return "macOS keychain (assumed)"
 	}
 	return "not found — run `claude` once and log in"
+}
+
+// claudeTokenID tells apart two tokens from the environment, which ClaudeAuth
+// names alike: the start of a one-way hash, nothing of the token itself.
+func claudeTokenID() string {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		if v := os.Getenv(k); v != "" {
+			return fmt.Sprintf("%.4x", sha256.Sum256([]byte(v)))
+		}
+	}
+	return ""
 }
 
 // ClaudeAccount reads the logged-in account from Claude Code's config file.
