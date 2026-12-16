@@ -328,6 +328,9 @@ func (s *Server) runnerEvents(w http.ResponseWriter, r *http.Request) {
 		} else if clear {
 			s.clearLimitAfterSuccess(run.NodeID, run.Backend)
 		}
+		if u := usageFromEvent(e.Type, e.Data); u != nil {
+			s.noteUsage(run.NodeID, run.Backend, u)
+		}
 
 		var m struct {
 			Type      string  `json:"type"`

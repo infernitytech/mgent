@@ -87,7 +87,9 @@ func (s *Server) apiOverview(w http.ResponseWriter, r *http.Request) {
 		s.db.QueryRow(`SELECT COUNT(*) FROM questions WHERE status='open' AND project_id=?`, p.ID).Scan(&q)
 		cost, openQ = cost+c, openQ+q
 	}
-	writeJSON(w, map[string]any{"version": proto.Version, "latest_version": latestRelease(), "open_questions": openQ, "projects": nz2(projects), "nodes": nzn(visibleRuns(nodes, a)), "total_cost_usd": cost})
+	nodes = visibleRuns(nodes, a)
+	agents := agentAccounts(nodes, now())
+	writeJSON(w, map[string]any{"version": proto.Version, "latest_version": latestRelease(), "open_questions": openQ, "projects": nz2(projects), "nodes": nzn(nodes), "agents": agents, "total_cost_usd": cost})
 }
 
 // visibleProjects are the projects the caller may read, each with the caller's level.
