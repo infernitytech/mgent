@@ -24,6 +24,22 @@ type BackendLimit struct {
 	At       int64  `json:"at"`                  // ms, when it was seen
 	RunID    string `json:"run_id,omitempty"`
 	Warning  bool   `json:"warning,omitempty"` // close to the limit; still works
+	// Login is whose limit it is: it goes when the machine changes accounts. Stored, not shown.
+	Login *agentLogin `json:"login,omitempty"`
+}
+
+// agentLogin is what a machine reports about the account an agent runs on.
+type agentLogin struct {
+	Auth    string `json:"auth,omitempty"`
+	Account string `json:"account,omitempty"`
+	TokenID string `json:"token_id,omitempty"`
+}
+
+// of reports whether the limit was seen on that login. What one side doesn't
+// know (an older runner, nothing reported yet) is no difference.
+func (l *BackendLimit) of(a agentLogin) bool {
+	same := func(x, y string) bool { return x == "" || y == "" || x == y }
+	return l == nil || l.Login == nil || same(l.Login.Auth, a.Auth) && same(l.Login.Account, a.Account) && same(l.Login.TokenID, a.TokenID)
 }
 
 // Without a known reset time, try again after this long (a session that hits
@@ -59,13 +75,13 @@ func parseLimits(raw string) map[string]*BackendLimit {
 
 // applyLimits attaches the limits in force to a machine's agents.
 func applyLimits(n *Node, raw string) {
-	if raw == "" {
-		return
-	}
 	lims, t := parseLimits(raw), now()
 	for i := range n.Backends {
 		b := &n.Backends[i]
-		if l := lims[b.ID]; l.active(t) {
+		b.login = agentLogin{Auth: b.AuthText, Account: b.Account, TokenID: b.TokenID}
+		b.TokenID = ""
+		if l := lims[b.ID]; l.active(t) && l.of(b.login) {
+			l.Login = nil
 			b.Limit = l
 			if !l.Warning {
 				b.Usable = false
@@ -85,6 +101,16 @@ func (s *Server) setBackendLimit(nodeID, backend string, l *BackendLimit) {
 	s.db.QueryRow(`SELECT backend_limits FROM nodes WHERE id=?`, nodeID).Scan(&raw)
 	m := parseLimits(raw)
 	old := m[backend]
+	if n, err := s.node(nodeID); l != nil && err == nil {
+		for _, b := range n.Backends {
+			if b.ID == backend {
+				l.Login = &b.login
+				if !old.of(b.login) {
+					old = nil // another account's
+				}
+			}
+		}
+	}
 	t := now()
 	switch {
 	case l == nil && old == nil:

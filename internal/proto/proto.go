@@ -111,7 +111,8 @@ type BackendInfo struct {
 	Auth        string `json:"auth"` // AuthOK …
 	AuthText    string `json:"auth_text,omitempty"`
 	Account     string `json:"account,omitempty"`
-	Error       string `json:"error,omitempty"` // why it could not be installed
+	TokenID     string `json:"token_id,omitempty"` // tells tokens from the environment apart (a short hash); not shown anywhere
+	Error       string `json:"error,omitempty"`    // why it could not be installed
 	// Models the CLI offers with its current login (nil: not known).
 	Models []ModelInfo `json:"models,omitempty"`
 }

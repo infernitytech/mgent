@@ -2141,7 +2141,7 @@ function limitLine(b, clear) {
     h("span", { title: `seen ${ago(l.at)}` }, (l.warning ? "⚠ " : "⛔ ") + l.message),
     l.warning ? (until ? h("span", null, `· resets ${when}`) : null)
       : h("span", null, until ? `· no new sessions until ${when}` : "· no new sessions for now (tried again within the hour)"),
-    l.warning ? null : h("a", { href: "#", title: "Send work to it again now, e.g. after upgrading the plan", onclick: e => { e.preventDefault(); clear(); } }, "try again now"));
+    h("a", { href: "#", title: l.warning ? "Comes back if the agent reports it again" : "Send work to it again now, e.g. after upgrading the plan", onclick: e => { e.preventDefault(); clear(); } }, l.warning ? "dismiss" : "try again now"));
 }
 
 function changePasswordModal() {
