@@ -156,6 +156,7 @@ func openDB(path string) (*sql.DB, error) {
 		`ALTER TABLE projects ADD COLUMN max_runs INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE nodes ADD COLUMN backend_limits TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE nodes ADD COLUMN backend_usage TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migration %q: %w", m, err)
@@ -295,6 +296,8 @@ type Node struct {
 	SelfUpdate    *bool           `json:"self_update,omitempty"` // live: the runner follows server updates by itself (nil = not reported yet)
 	ClaudeLogin   bool            `json:"claude_login"`          // live: the runner can sign in from the web UI
 	Backends      []NodeBackend   `json:"backends"`              // the agent CLIs of this machine
+	AccountOf     accountKeys     `json:"account_of,omitempty"`  // each agent's account on the Agent accounts page (AgentAccount.Key)
+	usage         string          // what its agents reported of it (nodes.backend_usage)
 	Model         string          `json:"model"`
 	LastSeen      int64           `json:"last_seen"`
 	RegisteredAt  int64           `json:"registered_at"`
@@ -328,15 +331,16 @@ func (n *Node) HasRole(r string) bool {
 	return false
 }
 
-const nodeCols = `id,name,hardware,caps,roles,max_conc,extra_caps,disabled_caps,override_roles,override_conc,paused,claude_path,claude_version,claude_auth,claude_account,runner_version,model,last_seen,registered_at,workspace_dir,backends,backend_cfg,backend_limits`
+const nodeCols = `id,name,hardware,caps,roles,max_conc,extra_caps,disabled_caps,override_roles,override_conc,paused,claude_path,claude_version,claude_auth,claude_account,runner_version,model,last_seen,registered_at,workspace_dir,backends,backend_cfg,backend_limits,backend_usage`
 
 func scanNode(r interface{ Scan(...any) error }) (*Node, error) {
 	n := &Node{}
-	var hw, caps, roles, extra, disabled, backends, backendCfg, limits string
+	var hw, caps, roles, extra, disabled, backends, backendCfg, limits, usage string
 	err := r.Scan(&n.ID, &n.Name, &hw, &caps, &roles, &n.ReportedConc, &extra, &disabled, &n.OverrideRoles, &n.OverrideConc, &n.Paused,
-		&n.ClaudePath, &n.ClaudeVersion, &n.ClaudeAuth, &n.ClaudeAccount, &n.RunnerVersion, &n.Model, &n.LastSeen, &n.RegisteredAt, &n.WorkspaceDir, &backends, &backendCfg, &limits)
+		&n.ClaudePath, &n.ClaudeVersion, &n.ClaudeAuth, &n.ClaudeAccount, &n.RunnerVersion, &n.Model, &n.LastSeen, &n.RegisteredAt, &n.WorkspaceDir, &backends, &backendCfg, &limits, &usage)
 	n.Backends = backendsFor(n, backends, backendCfg)
 	applyLimits(n, limits)
+	n.usage = usage
 	n.Hardware = json.RawMessage(hw)
 	n.Caps, n.ReportedRoles, n.ExtraCaps, n.DisabledCaps = parseStrs(caps), parseStrs(roles), parseStrs(extra), nz(parseStrs(disabled))
 	n.Roles = n.ReportedRoles

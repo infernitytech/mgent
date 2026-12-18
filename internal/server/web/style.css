@@ -307,6 +307,21 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border2
 .meter .bar { height: 6px; background: var(--border); border-radius: 99px; overflow: hidden; }
 .meter .fill { display: block; height: 100%; border-radius: 99px; transition: width .6s ease; }
 .meter .fill.ok { background: var(--ok); } .meter .fill.warn { background: var(--warn); } .meter .fill.bad { background: var(--bad); }
+.meter.usage .bar { position: relative; overflow: visible; }
+.meter.usage .even { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; }
+.meter.usage .hint { grid-column: 2 / -1; margin-top: -4px; font-size: 11.5px; }
+.account-agent { margin-bottom: 22px; }
+.account-agent > h2 { font-size: 15px; margin: 0 0 10px; }
+.account h3 { margin: 0 0 2px; font-size: 14px; overflow-wrap: anywhere; }
+.account h4 { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.account .meters { margin-top: 10px; }
+.account .quiet { margin: 8px 0 0; }
+ul.plain { list-style: none; margin: 0; padding: 0; }
+ul.plain li { padding: 2px 0; font-size: 13px; overflow-wrap: anywhere; }
+ul.plain li .dot { margin-right: 6px; vertical-align: 1px; }
+.card.marked { outline: 2px solid var(--accent); outline-offset: 2px; }
+.account, .machine { scroll-margin-top: 44px; } /* the agent's heading stays in sight */
+.card.marked:focus { outline: 2px solid var(--accent); }
 .question { margin-bottom: 12px; border-left: 3px solid var(--accent); }
 .question .q-text { font-size: 14.5px; line-height: 1.55; margin: 8px 0 10px; padding: 12px 14px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; max-height: 60vh; overflow: auto; }
 .question .q-text b { font-weight: 650; }

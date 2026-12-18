@@ -62,6 +62,7 @@ type Server struct {
 
 	claimMu sync.Mutex // one claimWork at a time, for limits that span machines
 	limitMu sync.Mutex // agents' usage limits (read-modify-write of nodes.backend_limits)
+	usageMu sync.Mutex // the same for nodes.backend_usage
 
 	internalToken string // lets the server talk to its own git endpoint
 }

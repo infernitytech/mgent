@@ -214,6 +214,7 @@ function route() {
     else view = projectView(slug, tab, url.searchParams);
   } else if (parts[0] === "runs" && parts[1]) view = runView(parts[1]);
   else if (parts[0] === "machines") view = machinesView();
+  else if (parts[0] === "accounts") view = accountsView();
   else if (parts[0] === "questions") view = questionsView();
   else if (parts[0] === "account") view = accountView();
   else view = dashboardView();
@@ -245,6 +246,7 @@ function renderSidebar() {
       link("/", "Overview"),
       link("/questions", "Questions", openQ ? h("span", { class: "count badge", title: "Agents are waiting for your answer" }, `${openQ} open`) : h("span", { class: "count" }, "")),
       link("/machines", "Machines", h("span", { class: "count" }, `${online} on · ${busy} busy`)),
+      link("/accounts", "Agent accounts"),
       link("/account", "Users & account")),
     h("div", { class: "nav-section" }, "Projects"),
     h("div", { class: "nav" },
@@ -1919,7 +1921,12 @@ function machinesView() {
         h("div", { class: "card empty" }, "No machines yet."),
     ]);
     lock(content, "admin");
+    markFromHash(content, pinned);
   }
+  // Until the sections above the cards have loaded, each render keeps the marked card in sight,
+  // unless the user moved meanwhile.
+  let pinned = true;
+  for (const t of ["wheel", "touchstart", "keydown", "pointerdown"]) content.addEventListener(t, () => { pinned = false; }, { once: true, passive: true });
   function machineCard(n) {
     const hw = n.hardware || {};
     const save = patch => api("PATCH", `/api/nodes/${n.id}`, patch).then(() => toast("Saved"));
@@ -1949,14 +1956,14 @@ function machinesView() {
           b.enabled && b.version ? h("span", { class: "hint", title: b.path }, b.version.replace(/ \(Claude Code\)$/, ""), b.provisioned ? " (installed by the runner)" : "") : null,
           state, h("span", { class: "spacer" }),
           canLogin ? h("button", { class: "btn small" + (b.auth === "none" ? " primary" : " ghost"), title: "You sign in here in your browser", onclick: () => loginModal(n, b.id) }, b.auth === "none" ? "Sign in" : "Sign in again") : null),
-        b.enabled && b.account ? h("div", { class: "hint" }, b.account) : null,
+        b.enabled && (n.account_of || {})[b.id] ? h("div", { class: "hint" }, link(`/accounts#${n.account_of[b.id]}`, b.account || b.auth_text || "unknown account")) : null,
         b.enabled && b.limit ? limitLine(b, () => set({ clear_limit: true })) : null,
         b.enabled && b.error && !b.path ? h("div", { class: "hint", style: { color: "var(--bad)" } }, b.error) : null,
         b.enabled && b.id !== "claude" ? h("label", { class: "toggle hint", title: "Off: the CLI gets a configuration of its own, and agents only use the account you sign in with here. On: agents act with whatever account the machine's user is logged in with." },
           h("input", { type: "checkbox", checked: b.existing, onchange: e => { if (e.target.checked && !confirm(`Let agents use the ${label} login (and API keys) of the user on ${n.name}?`)) { e.target.checked = false; return; } set({ existing: e.target.checked }); } }), "use this machine's own login") : null);
     };
     const limited = (n.backends || []).filter(b => b.enabled && b.limit && !b.limit.warning);
-    return h("div", { class: "card pad machine" },
+    return h("div", { class: "card pad machine", id: "machine-" + n.id, tabindex: "-1" },
       h("div", { class: "hdr" }, h("span", { class: "dot " + (n.online ? (n.active.length ? "busy" : "on") : "") }), h("h3", null, n.name),
         limited.length ? h("span", { class: "chip bad", title: limited.map(b => `${AGENTS[b.id]}: ${b.limit.message}`).join("\n") }, `⚠ ${limited.map(b => AGENTS[b.id]).join(", ")} limit`) : null,
         h("span", { class: "hint", title: "Sessions using this machine's parallel-agent slots (the project assistant doesn't take one)" }, n.online ? (n.active.length ? `${slotRuns(n).length}/${n.max_conc} busy` : "idle") : `offline · seen ${ago(n.last_seen)}`),
@@ -1997,12 +2004,90 @@ function machinesView() {
         h("div", { class: "k" }, "Extra tags"), extra,
         h("div", { class: "k" }, "Preferred agent"), model,
         h("div", { class: "k" }, "Work directory"), wsDir),
-      n.active.length ? h("div", { style: { marginTop: "12px" } }, n.active.map(r => h("div", { class: "row", style: { fontSize: "13px", padding: "2px 0" } },
-        h("span", { class: "dot busy" }), link(`/runs/${r.id}`, r.issue_number ? `${r.kind} #${r.issue_number} ${r.issue_title}` : runTask(r)), h("span", { class: "hint" }, r.project_slug + " · " + ago(r.started_at))))) : null,
+      n.active.length ? h("div", { style: { marginTop: "12px" } }, n.active.map(r => runLine(r))) : null,
       h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "10px" } },
         h("button", { class: "btn small danger ghost", onclick: async () => { if (confirm(`Remove ${n.name}? This revokes its token: the runner on that machine stops working until it is enrolled again.`)) { await api("DELETE", `/api/nodes/${n.id}`); loadOverview().then(render); } } }, "Remove")));
   }
-  return { el, load: async () => { await loadOverview(); render(); if (can("admin")) loadSetup(); loadRunnerSettings(); loadTools(); }, onEvent: debounce(ev => { if (ev.type === "nodes" || ev.type === "projects") loadOverview().then(() => render()); }, 400) };
+  return { el, load: async () => {
+    await loadOverview(); render();
+    await Promise.allSettled([can("admin") ? loadSetup() : null, loadRunnerSettings(), loadTools()]);
+    pinned = false;
+  }, onEvent: debounce(ev => { if (ev.type === "nodes" || ev.type === "projects") loadOverview().then(() => render()); }, 400) };
+}
+
+// ---------- agent accounts ----------
+// The accounts the machines' agents work with, each once (the server decides which
+// machines share one): how much of its limits is used, the machines it works on,
+// what runs with it now and the limits they met. Machine cards link here.
+function accountsView() {
+  const content = h("div", { class: "content" });
+  const el = h("div", { style: { display: "contents" } },
+    h("div", { class: "topbar", style: { paddingBottom: "14px" } }, h("h1", null, "Agent accounts"), h("span", { class: "sub" }, "The accounts your machines' agents work with, each once")), content);
+  let first = true;
+  const machineLink = m => link(`/machines#machine-${m.id}`, m.name);
+  const machineState = m => [m.online ? "online" : `offline · seen ${ago(m.last_seen)}`, m.paused && "paused"].filter(Boolean).join(" · ");
+  function account(a) {
+    const name = a.account || (a.machines.length === 1 ? `Unknown account on ${a.machines[0].name}` : "Unknown account");
+    const hid = "acct-h-" + a.key;
+    return h("article", { class: "card pad account", id: a.key, tabindex: "-1", "aria-labelledby": hid },
+      h("h3", { id: hid }, name),
+      a.auth ? h("div", { class: "hint" }, "Signed in: " + a.auth) : null,
+      a.usage.length ? usageBlock(a) : h("p", { class: "hint quiet" }, a.reports_usage ? "No usage reported yet; its next session tells." : `${AGENTS[a.agent]} doesn't report how much of its limits is used.`),
+      a.limits.length ? [h("h4", null, "Limits"), h("ul", { class: "plain" }, a.limits.map(x => {
+        const l = x.limit, until = l.resets_at ? whenText(new Date(l.resets_at)) : "";
+        return h("li", { style: { color: l.warning ? "var(--warn)" : "var(--bad)" } }, (l.warning ? "⚠ " : "⛔ ") + l.message + " on ", machineLink({ id: x.machine, name: x.machine_name }),
+          h("span", { class: "hint", title: `seen ${ago(l.at)}` }, l.warning ? (until ? ` · resets ${until}` : "") : (until ? ` · no new sessions there until ${until}` : " · no new sessions there for now")));
+      }))] : null,
+      h("h4", null, a.machines.length === 1 ? "Machine" : `Machines (${a.machines.length})`),
+      h("ul", { class: "plain" }, a.machines.map(m => h("li", null, h("span", { class: "dot " + (m.online ? "on" : ""), "aria-hidden": "true" }), machineLink(m), h("span", { class: "hint" }, " · " + machineState(m))))),
+      a.runs.length ? [h("h4", null, "Running now"), h("ul", { class: "plain" }, a.runs.map(r => h("li", null, runLine(r, true))))] : null);
+  }
+  function render() {
+    const agents = S.overview.agents || [];
+    // A rebuild keeps where the user is: the scroll position and the focus (by its account and link).
+    const top = content.scrollTop, f = document.activeElement;
+    const card = content.contains(f) ? f.closest("[id]") : null;
+    const focused = card && { id: card.id, href: f === card ? null : f.getAttribute("href"), nth: f === card ? 0 : [...card.querySelectorAll(`a[href="${CSS.escape(f.getAttribute("href") || "")}"]`)].indexOf(f) };
+    content.innerHTML = "";
+    add(content, !S.overview.nodes.length ? [h("div", { class: "card empty" }, "No machines yet — see ", link("/machines", "Machines"), ".")]
+      : !agents.length ? [h("div", { class: "card empty" }, "No machine has an agent switched on.")]
+      : agents.map(ag => h("section", { class: "account-agent", "aria-labelledby": "agent-" + ag.agent },
+        h("h2", { id: "agent-" + ag.agent }, AGENTS[ag.agent] || ag.agent),
+        ag.accounts.length ? h("div", { class: "grid accounts" }, ag.accounts.map(account)) : null,
+        ag.without.length ? h("p", { class: "hint" }, "On, but without an account: ", ag.without.map((m, i) => [i ? ", " : "", machineLink(m), ` (${m.why})`])) : null)));
+    markFromHash(content, first);
+    if (!first) {
+      content.scrollTop = top;
+      const c = focused && content.querySelector(`[id="${CSS.escape(focused.id)}"]`);
+      const back = c && (focused.href === null ? c : c.querySelectorAll(`a[href="${CSS.escape(focused.href || "")}"]`)[focused.nth]);
+      back && back.focus({ preventScroll: true });
+    }
+    first = false;
+  }
+  const refresh = debounce(() => loadOverview().then(render).catch(() => {}), 400);
+  const timer = setInterval(() => { if (el.isConnected) refresh(); }, 30000); // the even mark moves
+  return { el, load: async () => { await loadOverview(); render(); }, destroy: () => clearInterval(timer),
+    onEvent: ev => { if (["nodes", "runs", "projects", "usage"].includes(ev.type)) refresh(); } };
+}
+
+// runLine: a session as the machine card lists it; with where, inline and with its machine, for the Agent accounts page.
+function runLine(r, where) {
+  const dot = h("span", { class: "dot busy", "aria-hidden": "true" });
+  const name = link(`/runs/${r.id}`, r.issue_number ? `${r.kind} #${r.issue_number} ${r.issue_title}` : runTask(r));
+  if (where) return h("span", null, dot, name, h("span", { class: "hint" }, ` · ${r.project_slug} · on ${nodeName(r.node_id)} · ${ago(r.started_at)}`));
+  return h("div", { class: "row", style: { fontSize: "13px", padding: "2px 0" } }, dot, name, h("span", { class: "hint" }, r.project_slug + " · " + ago(r.started_at)));
+}
+
+// markFromHash marks the element the address points to (/accounts#…, /machines#machine-…),
+// and the first time scrolls to it and gives it the focus, for keyboards and screen readers.
+function markFromHash(root, scroll) {
+  let id = "";
+  try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; } // e.g. "#%"
+  if (!id) return;
+  const el = root.querySelector(`[id="${CSS.escape(id)}"]`);
+  if (!el) return;
+  el.classList.add("marked");
+  if (scroll) { el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true }); }
 }
 
 // ---------- users & account ----------
@@ -2051,7 +2136,7 @@ function accessModal(title, value, levels, maxFor, save) {
 // limitLine: an upstream usage limit an agent on a machine ran into.
 function limitLine(b, clear) {
   const l = b.limit, until = l.resets_at ? new Date(l.resets_at) : null;
-  const when = until ? (until - Date.now() < 86400e3 ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : until.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })) : "";
+  const when = until ? whenText(until) : "";
   return h("div", { class: "hint", style: { color: l.warning ? "var(--warn)" : "var(--bad)", display: "flex", gap: "6px", alignItems: "baseline", flexWrap: "wrap" } },
     h("span", { title: `seen ${ago(l.at)}` }, (l.warning ? "⚠ " : "⛔ ") + l.message),
     l.warning ? (until ? h("span", null, `· resets ${when}`) : null)
@@ -2211,6 +2296,22 @@ function meter(label, pct, text, title) {
   return h("div", { class: "meter", title: title || "" }, h("span", { class: "ml" }, label),
     h("span", { class: "bar" }, h("span", { class: "fill " + lvl, style: { width: pct + "%" } })), h("span", { class: "mv" }, text));
 }
+// usageBlock: how much of an account's usage windows (Claude: session, week) is used, with a mark
+// where an even use over the window would stand now; the title says when and by which machine it was seen.
+function usageBlock(a) {
+  if (!a.usage.length) return null;
+  return h("div", { class: "meters" }, a.usage.map(w => {
+    const pct = Math.min(100, 100 * w.used);
+    return h("div", { class: "meter usage", role: "meter", "aria-label": w.label, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(pct), "aria-valuetext": w.text, title: `seen ${ago(w.at)} on ${w.from}` },
+      h("span", { class: "ml" }, w.label),
+      h("span", { class: "bar" }, h("span", { class: "fill " + (pct >= 90 ? "bad" : w.used > w.even ? "warn" : "ok"), style: { width: pct + "%" } }),
+        h("span", { class: "even", style: { left: 100 * w.even + "%" } })),
+      h("span", { class: "mv" }, Math.round(100 * w.used) + "%"),
+      h("span", { class: "hint" }, `${w.text} · resets ${whenText(new Date(w.resets_at))}`));
+  }));
+}
+const whenText = t => t - Date.now() < 86400e3 ? t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  : t.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const gb = v => v >= 1000 ? (v / 1000).toFixed(1) + " TB" : Math.round(v) + " GB";
 function loadBlock(n) {
   const l = n.load;
